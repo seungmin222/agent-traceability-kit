@@ -4,8 +4,8 @@
 set -euo pipefail
 commit="$1"; n="${2:-5}"; seed="${3:-traceability}"; filter="${4:-\.(java|js|jsx|ts|tsx|py|sql)$}"; exclude="${5:-(^|/)(test|tests|__tests__)/|\.test\.|Test\.java$}"
 git diff --unified=0 "${commit}^" "$commit" | awk -v filter="$filter" -v exclude="$exclude" '
-  /^\+\+\+ b\// { file = substr($0, 7); keep = (file ~ filter) && !(file ~ exclude); next }
+  /^\+\+\+ / { if ($0 ~ /^\+\+\+ b\//) { file = substr($0, 7); keep = (file ~ filter) && !(file ~ exclude) } else keep = 0; next }
   /^@@/ { split($3, a, ","); line = substr(a[1], 2) + 0; next }
   /^\+/ && keep { text = substr($0, 2); gsub(/^[ \t]+/, "", text);
-                  if (length(text) > 3 && text !~ /^(import|package|\}|\)|\/\/|\*|#)/) print file ":" line; line++ ; next }
+                  if (length(text) > 3 && text !~ /^(import|package|\}|\)|\/\/|\/\*|\*|@|#)/) print file ":" line; line++ ; next }
 ' | shuf -n "$n" --random-source=<(openssl enc -aes-256-ctr -pass pass:"$seed" -nosalt </dev/zero 2>/dev/null)
