@@ -1,0 +1,283 @@
+"""tracecheck 테스트: 임시 git 저장소를 만들어 실제 커밋으로 검사한다.
+
+실행: python3 -m unittest discover -s tests
+"""
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "plugins", "traceability", "bin"))
+
+import tracecheck  # noqa: E402
+
+NOTES = "docs/prompts/feat/rental-cancel/notes.md"
+
+
+def notes(*items: str, extra: str = "") -> str:
+    body = "\n".join(items)
+    return textwrap.dedent(
+        f"""\
+        # feat/rental-cancel 결정 기록 (REQ-018)
+
+        ## 요약
+        - 요약 줄은 결정 항목이 아니다.
+
+        ## 취소 규칙
+        {{body}}
+        {extra}
+        ## 남은 일
+        - 후속 테스트
+        """
+    ).replace("{body}", body)
+
+
+class Repo:
+    def __init__(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = self.dir.name
+        self.git("init", "-q", "-b", "develop")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        self.commit({"README.md": "x\n"}, "chore: 초기 (REQ-000)")
+        self.git("switch", "-q", "-c", "feat/rental-cancel")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.path, check=True, capture_output=True, text=True).stdout
+
+    def commit(self, files: dict, message: str):
+        for rel, content in files.items():
+            full = os.path.join(self.path, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(content)
+            self.git("add", rel)
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def run(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(self.path)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = tracecheck.main(list(argv))
+        finally:
+            os.chdir(cwd)
+        return code, out.getvalue() + err.getvalue()
+
+    def close(self):
+        self.dir.cleanup()
+
+
+D1 = "- **D-rental-cancel-01** [사용자] 결제 전 취소는 수수료가 없다. 왜: 정책 표."
+D2 = "- **D-rental-cancel-02** [에이전트] 취소 사유는 code point로 센다."
+
+
+class ParseTest(unittest.TestCase):
+    cfg = tracecheck.DEFAULTS
+
+    def test_decisions_and_excluded_sections(self):
+        ds, ps = tracecheck.parse_notes(notes(D1, D2), NOTES, self.cfg)
+        self.assertEqual([d.id for d in ds], ["D-rental-cancel-01", "D-rental-cancel-02"])
+        self.assertEqual(ds[0].decider, "사용자")
+        self.assertEqual(ps, [])
+
+    def test_untagged_item_is_reported(self):
+        _, ps = tracecheck.parse_notes(notes(D1, "- ID 없는 결정"), NOTES, self.cfg)
+        self.assertEqual([p.rule for p in ps], ["decision-format"])
+        self.assertIn(":8", ps[0].where)
+
+    def test_sub_bullets_belong_to_decision(self):
+        ds, ps = tracecheck.parse_notes(notes(D1 + "\n  - 세부 내용"), NOTES, self.cfg)
+        self.assertEqual(ps, [])
+        self.assertIn("세부 내용", ds[0].text)
+
+    def test_slug_must_match_folder(self):
+        _, ps = tracecheck.parse_notes(notes("- **D-other-01** [사용자] x"), NOTES, self.cfg)
+        self.assertEqual([p.rule for p in ps], ["decision-id"])
+
+    def test_code_fence_ignored(self):
+        _, ps = tracecheck.parse_notes(notes(D1, extra="```\n- 예시\n```\n"), NOTES, self.cfg)
+        self.assertEqual(ps, [])
+
+    def test_glob(self):
+        r = tracecheck.glob_to_regex("docs/prompts/**/notes.md")
+        self.assertTrue(r.match("docs/prompts/feat/a/notes.md"))
+        self.assertTrue(r.match("docs/prompts/notes.md"))
+        self.assertFalse(r.match("docs/other/notes.md"))
+
+    def test_trailers(self):
+        msg = "feat: x (REQ-001)\n\nbody\n\nDecision: D-a-01, D-a-02\nDecision: D-b-01\n"
+        self.assertEqual(tracecheck.decision_trailers(msg), {"D-a-01", "D-a-02", "D-b-01"})
+
+
+class CheckTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def check(self):
+        return self.repo.run("check", "--base", "develop")
+
+    def test_pass(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs(rental): 취소 결정 (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.commit({"a.java": "x"}, "feat(rental): 취소 구현 (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("`D-rental-cancel-01` | 추가", out)
+
+    def test_missing_req(self):
+        self.repo.commit({"a.java": "x"}, "feat: REQ 없음")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[commit-req]", out)
+
+    def test_exempt_merge_subject(self):
+        self.repo.commit({"a.java": "x"}, 'Revert "something"')
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_missing_trailer(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: 결정 (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[commit-decision]", out)
+        self.assertIn("D-rental-cancel-01", out)
+
+    def test_untagged_decision(self):
+        self.repo.commit({NOTES: notes("- 태그 없음")}, "docs: 결정 (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[decision-format]", out)
+
+    def test_edit_without_marker_fails(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.git("switch", "-q", "develop")
+        self.repo.git("merge", "-q", "--ff-only", "feat/rental-cancel")
+        self.repo.git("switch", "-q", "-c", "feat/next")
+        changed = D1.replace("수수료가 없다", "수수료 10%")
+        self.repo.commit({NOTES: notes(changed)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[reversal]", out)
+
+    def _base_with_d1(self):
+        self.repo.commit({NOTES: notes(D1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        self.repo.git("switch", "-q", "develop")
+        self.repo.git("merge", "-q", "--ff-only", "feat/rental-cancel")
+        self.repo.git("switch", "-q", "-c", "feat/next")
+
+    def test_user_reversal_by_user_passes(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("번복 (2026-11-29, 사용자)", out)
+
+    def test_user_reversal_by_agent_fails(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [에이전트] 더 단순)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[사용자]만 번복", out)
+
+    def test_agent_decision_reversal_by_agent_passes(self):
+        self._base_with_d1()
+        changed = D2 + " (번복 2026-11-29 [에이전트] grapheme 기준으로)"
+        self.repo.commit({NOTES: notes(D1, changed)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-02")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_removal_fails(self):
+        self._base_with_d1()
+        self.repo.commit({NOTES: notes(D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("삭제", out)
+
+    def test_decider_change_fails(self):
+        self._base_with_d1()
+        changed = D1.replace("[사용자]", "[에이전트]") + " (정정 2026-11-29 [에이전트] 표기)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("결정 주체", out)
+
+    def test_duplicate_id(self):
+        other = "docs/prompts/feat/rental-cancel2/notes.md"
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        dup = "# x\n\n## y\n- **D-rental-cancel-01** [사용자] 중복\n"
+        self.repo.commit({other: dup}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[decision-id]", out)
+
+    def test_legacy_notes_untouched_are_ignored(self):
+        self.repo.git("switch", "-q", "develop")
+        self.repo.commit({"docs/prompts/feat/old/notes.md": "# old\n\n## a\n- 예전 형식\n"}, "docs: old (REQ-001)")
+        self.repo.git("switch", "-q", "feat/rental-cancel")
+        self.repo.git("rebase", "-q", "develop")
+        self.repo.commit({"a.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        code, out = self.repo.run("check", "--base", "develop", "--scope", "all")
+        self.assertEqual(code, 1)
+
+    def test_check_commit_and_trace(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.commit({"src/A.java": "line1\nline2\n"}, "feat: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.repo.run("check-commit", "HEAD")
+        self.assertEqual(code, 0, out)
+        code, out = self.repo.run("trace", "src/A.java:2")
+        self.assertEqual(code, 0)
+        self.assertIn("D-rental-cancel-01 [사용자] " + NOTES, out)
+
+    def test_squash_body_keeps_trailers(self):
+        """COMMIT_MESSAGES squash: 트레일러가 본문 중간에 있어도 찾는다."""
+        msg = "feat: 묶음 (#80)\n\n* docs: a (REQ-018)\n\nDecision: D-rental-cancel-01\n\n* feat: b (REQ-018)\n"
+        self.repo.commit({NOTES: notes(D1)}, msg)
+        code, out = self.repo.run("check-commit", "HEAD")
+        self.assertEqual(code, 0, out)
+
+    def test_decisions_markdown(self):
+        self.repo.commit({NOTES: notes(D1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01 D-rental-cancel-02")
+        code, out = self.repo.run("decisions", "--base", "develop")
+        self.assertEqual(code, 0)
+        self.assertIn("| `D-rental-cancel-02` | 추가 | 에이전트 | 취소 사유는 code point로 센다. |", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class HookTest(unittest.TestCase):
+    HOOK = os.path.join(ROOT, "plugins", "traceability", "hooks", "post_commit.py")
+
+    def run_hook(self, cwd, command):
+        import json
+        payload = json.dumps({"tool_input": {"command": command}, "cwd": cwd})
+        return subprocess.run([sys.executable, self.HOOK], input=payload, capture_output=True, text=True)
+
+    def test_hook_blocks_bad_commit_and_ignores_other_commands(self):
+        repo = Repo()
+        try:
+            repo.commit({NOTES: notes(D1)}, "docs: 트레일러 없음 (REQ-018)")
+            bad = self.run_hook(repo.path, 'git commit -m "x"')
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("Decision:", bad.stderr)
+            self.assertEqual(self.run_hook(repo.path, "git status").returncode, 0)
+            repo.git("commit", "-q", "--amend", "-m", "docs: 고침 (REQ-018)\n\nDecision: D-rental-cancel-01")
+            self.assertEqual(self.run_hook(repo.path, "git commit --amend").returncode, 0)
+        finally:
+            repo.close()

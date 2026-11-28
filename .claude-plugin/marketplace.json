@@ -1,0 +1,11 @@
+{
+  "name": "agent-traceability-kit",
+  "owner": { "name": "seungmin222" },
+  "plugins": [
+    {
+      "name": "traceability",
+      "source": "./plugins/traceability",
+      "description": "결정 기록(notes.md) ↔ 커밋 ↔ PR을 잇는 Why-What 추적성 규칙, 번복 확인, 커밋 훅"
+    }
+  ]
+}

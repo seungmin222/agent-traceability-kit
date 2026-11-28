@@ -1,3 +1,123 @@
 # agent-traceability-kit
 
-코딩 에이전트의 결정(Why)과 코드(What)를 잇는 추적성 키트.
+코딩 에이전트(Claude Code)와 일할 때 **"이 코드는 왜 이렇게 됐나"(Why)** 를 **코드·커밋(What)** 에서 거슬러 찾을 수 있게 해 주는 설치형 키트입니다.
+
+에이전트는 대화 중에 많은 것을 정합니다. 그 결정이 대화에만 남으면 세션이 끝난 뒤에는 아무도 까닭을 모릅니다. 사용자가 고른 것을 다음 세션의 에이전트가 모르고 뒤집기도 합니다. 이 키트는 세 가지를 강제합니다.
+
+1. 결정은 `notes.md`에 **ID와 결정 주체**(`[사용자]`/`[에이전트]`)를 붙여 기록한다.
+2. 결정을 바꾼 커밋은 `Decision: <ID>` 트레일러로 결정과 이어진다.
+3. `[사용자]` 결정은 **사용자만 번복**할 수 있고, 번복은 지우지 않고 표시를 남긴다.
+
+```
+코드 줄 ──git blame──▶ 커밋 ──Decision: D-rental-cancel-01──▶ notes.md 결정 항목 (왜, 누가)
+```
+
+## 구성
+
+| 구성 요소 | 위치 | 하는 일 |
+| --- | --- | --- |
+| 검사 CLI | `plugins/traceability/bin/tracecheck.py` | 표준 라이브러리만 쓰는 Python 스크립트. 아래 모든 기능의 바탕 |
+| Claude Code 플러그인 | `plugins/traceability/` | 결정 기록 규칙 스킬, 슬래시 커맨드 3개, 커밋 직후 검사 훅 |
+| GitHub Action | `action.yml` | PR마다 추적성 규칙 검사, 결과를 Job Summary 표로 출력 |
+| 템플릿 | `templates/` | 설정 파일, 워크플로, CLAUDE.md에 붙일 문단 |
+| 판정 기준 | `docs/criteria.md` | 각 규칙이 무엇을 통과·실패로 가르는지 |
+
+### 슬래시 커맨드
+
+| 커맨드 | 용도 |
+| --- | --- |
+| `/traceability:check-reversal [base]` | 브랜치에서 바뀐 결정을 검토: 규칙 위반, "정정"으로 위장한 번복, 승인 근거 없는 `[사용자]` 결정 번복, 기존 결정과의 충돌 |
+| `/traceability:pr-decisions [base]` | PR 본문에 넣을 `## 결정` 표 생성 |
+| `/traceability:trace <파일:줄>` | 코드 위치에서 결정 항목 찾기 |
+
+### 검사 규칙 (`tracecheck check`)
+
+| 규칙 | 실패 조건 |
+| --- | --- |
+| `commit-req` | 머지·되돌리기가 아닌 커밋에 요구사항 ID(`req_pattern`)가 없다 |
+| `decision-format` | 바뀐 `notes.md`에 ID·주체가 없는 결정 항목이 있다 |
+| `decision-id` | ID가 폴더 이름과 맞지 않거나 중복된다 |
+| `commit-decision` | 결정 항목을 추가·수정한 커밋에 그 ID의 `Decision:` 줄이 없다 |
+| `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했다, 주체를 바꿨다 |
+
+## 결정 기록 형식
+
+```markdown
+# feat/rental-cancel 결정 기록 (REQ-018)
+
+## 요약
+- 요약·남은 일·메모·참고 아래는 검사하지 않는다.
+
+## 취소 수수료
+- **D-rental-cancel-01** [사용자] 결제 전 취소는 수수료가 없다. 결제가 없으면 돌려줄 돈도 없어서다.
+- **D-rental-cancel-02** [에이전트] 취소 사유 길이는 code point로 센다. 이모지 1개를 1자로 보기 위해서다. (번복 2026-11-29 [에이전트] grapheme이 아니라 code point로 통일)
+  - 세부 내용은 들여 쓴 하위 항목으로 쓴다.
+```
+
+```
+feat(rental): 결제 전 취소 수수료 면제 (REQ-018)
+
+Decision: D-rental-cancel-01
+```
+
+자세한 규칙: [`plugins/traceability/skills/decision-records/SKILL.md`](plugins/traceability/skills/decision-records/SKILL.md)
+
+## 설치
+
+### 1. 플러그인 (에이전트 쪽)
+
+Claude Code에서:
+
+```
+/plugin marketplace add seungmin222/agent-traceability-kit
+/plugin install traceability@agent-traceability-kit
+```
+
+팀 전체에 켜려면 대상 저장소의 `.claude/settings.json`에 넣습니다.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "agent-traceability-kit": { "source": { "source": "github", "repo": "seungmin222/agent-traceability-kit" } }
+  },
+  "enabledPlugins": { "traceability@agent-traceability-kit": true }
+}
+```
+
+그다음 [`templates/CLAUDE.snippet.md`](templates/CLAUDE.snippet.md)의 문단을 대상 저장소 `CLAUDE.md`에 붙입니다. 규칙 본문은 스킬에 있으므로 복사하지 않습니다.
+
+### 2. CI (저장소 쪽)
+
+[`templates/traceability.yml`](templates/traceability.yml)을 `.github/workflows/`에 복사합니다. `fetch-depth: 0`이 꼭 필요합니다. 예전 `notes.md`가 많은 저장소는 기본값 `scope: changed`로 두면 PR에서 건드린 파일만 검사합니다.
+
+### 3. 설정 (선택)
+
+기본값이 맞지 않으면 [`templates/.traceability.json`](templates/.traceability.json)을 저장소 루트에 두고 고칩니다 (`notes_glob`, `req_pattern`, 결정 주체 이름, 제외할 제목).
+
+### 로컬에서 실행
+
+```bash
+python3 plugins/traceability/bin/tracecheck.py check --base origin/develop   # PR 범위 전체
+python3 plugins/traceability/bin/tracecheck.py lint                          # notes.md 형식만
+python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 # 코드 → 결정
+```
+
+## squash 머지와 함께 쓰기
+
+GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
+
+## 개발
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## 로드맵
+
+- [x] 결정 기록 규칙, 검사 CLI, GitHub Action, Claude Code 플러그인
+- [ ] 적용 사례: [p2p-rental-platform](https://github.com/seungmin222/p2p-rental-platform)에 설치하고 브랜치 1개를 이 환경으로 진행
+- [ ] 결정 검색: `notes.md` 결정 항목을 LangChain + Chroma + 로컬 한국어 임베딩으로 색인, 키워드+의미 하이브리드 검색, MCP 서버로 에이전트에 연결
+
+## 라이선스
+
+MIT
