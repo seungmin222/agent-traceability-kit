@@ -1,0 +1,19 @@
+# 대상 저장소의 .github/workflows/traceability.yml 로 복사한다.
+name: Traceability
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+jobs:
+  traceability:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0              # 커밋 범위와 base 비교에 전체 기록이 필요하다
+          ref: ${{ github.event.pull_request.head.sha }}  # 머지 커밋이 아닌 PR head
+      - uses: seungmin222/agent-traceability-kit@v0.1.0
+        with:
+          scope: changed              # 예전 notes.md는 건드릴 때만 검사
+          warn-only: "false"

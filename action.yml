@@ -1,0 +1,34 @@
+name: "Agent traceability check"
+description: "PR의 커밋·notes.md 결정 기록이 Why-What 추적성 규칙을 지키는지 검사한다"
+branding:
+  icon: link
+  color: blue
+inputs:
+  base:
+    description: "비교 기준 ref. 비우면 PR의 base 브랜치(origin/<base_ref>)"
+    required: false
+    default: ""
+  scope:
+    description: "notes.md 형식 검사 범위: changed(이 PR에서 바뀐 파일만) 또는 all"
+    required: false
+    default: "changed"
+  warn-only:
+    description: "true면 실패를 보고만 하고 작업은 통과시킨다 (도입 초기용)"
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_WARN: ${{ inputs.warn-only }}
+        BASE_REF: ${{ github.base_ref }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        base="${INPUT_BASE:-origin/${BASE_REF:-develop}}"
+        git fetch --no-tags origin "${base#origin/}" >/dev/null 2>&1 || true
+        args=(check --base "$base" --head HEAD --scope "$INPUT_SCOPE")
+        [ "$INPUT_WARN" = "true" ] && args+=(--warn-only)
+        python3 "$ACTION_PATH/plugins/traceability/bin/tracecheck.py" "${args[@]}"
