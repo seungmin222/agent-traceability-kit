@@ -38,7 +38,8 @@
 | `decision-format` | 바뀐 `notes.md`에 ID·주체가 없는 결정 항목이 있다 |
 | `decision-id` | ID가 폴더 이름과 맞지 않거나 중복된다 |
 | `commit-decision` | 결정 항목을 추가·수정한 커밋에 그 ID의 `Decision:` 줄이 없다 |
-| `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했다, 주체를 바꿨다 |
+| `commit-decision` (추가) | `Decision:` 트레일러의 ID가 PR head의 `notes.md`에 없다 |
+| `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했거나 승인 근거 없이 번복했다, 주체를 바꿨다 |
 
 ## 결정 기록 형식
 
@@ -51,8 +52,12 @@
 ## 취소 수수료
 - **D-rental-cancel-01** [사용자] 결제 전 취소는 수수료가 없다. 결제가 없으면 돌려줄 돈도 없어서다.
 - **D-rental-cancel-02** [에이전트] 취소 사유 길이는 code point로 센다. 이모지 1개를 1자로 보기 위해서다. (번복 2026-11-29 [에이전트] grapheme이 아니라 code point로 통일)
+  - 위치: CancelService#cancel, RefundPolicy
   - 세부 내용은 들여 쓴 하위 항목으로 쓴다.
+- **D-rental-cancel-03** [사용자] 결제 후 취소는 수수료 10%다. (번복 2026-11-30 [사용자] PG 정책 변경, 승인: https://…/thread/123)
 ```
+
+`위치:`는 `trace`가 코드 줄에서 결정을 좁히는 근거입니다. `[사용자]` 결정의 번복 표시에는 승인 근거(링크·메시지 id)가 있어야 합니다.
 
 ```
 feat(rental): 결제 전 취소 수수료 면제 (REQ-018)
@@ -84,6 +89,13 @@ Claude Code에서:
 }
 ```
 
+Claude Code on the web 같은 클라우드·헤드리스 세션은 저장소 신뢰 확인 단계가 없어 위 설정만으로는 설치되지 않습니다. 환경의 setup script에 아래를 넣습니다(기본 범위 `user`라 세션이 어느 폴더에서 시작해도 로드됩니다).
+
+```bash
+claude plugin marketplace add seungmin222/agent-traceability-kit
+claude plugin install traceability@agent-traceability-kit
+```
+
 그다음 [`templates/CLAUDE.snippet.md`](templates/CLAUDE.snippet.md)의 문단을 대상 저장소 `CLAUDE.md`에 붙입니다. 규칙 본문은 스킬에 있으므로 복사하지 않습니다.
 
 ### 2. CI (저장소 쪽)
@@ -104,7 +116,7 @@ python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 # �
 
 ## squash 머지와 함께 쓰기
 
-GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
+GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. 다만 squash 커밋 하나에 브랜치의 결정이 모두 모이므로, 줄 단위로 결정을 좁히는 것은 결정 항목의 `위치:`가 맡습니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
 
 ## 개발
 
