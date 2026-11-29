@@ -126,6 +126,9 @@ class ParseTest(unittest.TestCase):
                "\t\tif (x) {", "\t\t\tfoo(bar);", "\t\t}", "\t}", "\tprivate static int fee() {", "\t\treturn calc(1);", "\t}"]
         self.assertEqual(tracecheck.enclosing_method(src, 4), "cancel")
         self.assertEqual(tracecheck.enclosing_method(src, 8), "fee")
+        self.assertEqual(tracecheck.enclosing_method(src, 1), "cancel")  # 선언 줄 자체
+        self.assertEqual(tracecheck.enclosing_method(src, 7), "fee")  # 아래 메서드 선언 줄
+        self.assertEqual(tracecheck.enclosing_method(["class A {", "\tvoid a() {", "\t\tservice.run(x);"], 2), "a")
         self.assertEqual(tracecheck.enclosing_method(["export function useX() {", "  return go(1);"], 1), "useX")
 
     def test_glob(self):

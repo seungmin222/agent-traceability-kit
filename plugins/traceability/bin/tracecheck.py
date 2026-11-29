@@ -545,7 +545,8 @@ def enclosing_method(lines: list[str], idx: int) -> str | None:
         m = re.match(r"(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\(|\w+\s*=>)", text)
         if m:
             return m.group(1)
-        if i == idx or indent_level(raw) > 2:
+        # 물은 줄이 선언 줄 자체여도 그 메서드로 본다(호출 줄은 JAVA_DECL_RE의 "타입 이름(" 모양에 맞지 않는다).
+        if indent_level(raw) > 2:
             continue
         m = JAVA_DECL_RE.match(text)
         if m and m.group(1) not in CONTROL_WORDS and m.group(2) not in CONTROL_WORDS and "=" not in text.split("(")[0]:
