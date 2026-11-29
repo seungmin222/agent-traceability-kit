@@ -116,7 +116,13 @@ python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 # �
 
 ## squash 머지와 함께 쓰기
 
-GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. 다만 squash 커밋 하나에 브랜치의 결정이 모두 모이므로, 줄 단위로 결정을 좁히는 것은 결정 항목의 `위치:`가 맡습니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
+GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. 다만 squash 커밋 하나에 브랜치의 결정이 모두 모이므로, `trace`는 squash 제목의 `(#번호)`로 PR의 원래 커밋(GitHub가 남겨 두는 `refs/pull/<번호>/head`)을 받아 그 줄을 실제로 쓴 커밋의 트레일러로 좁힙니다. 그래서 코드 커밋에는 그 커밋이 구현한 결정만 적습니다. 결정 항목의 `위치:`는 그 안에서 순서를 정하는 보조입니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
+
+## 알려진 한계
+
+- `trace`의 위치 대응은 휴리스틱이다. 감싸는 메서드는 들여쓰기와 선언 모양(Java·JS·Python)으로 찾고, 클래스 단위 `위치:`는 그 클래스의 모든 줄과 "파일 일치"로 맞는다. 결과의 `[위치 일치]`는 후보 순서일 뿐이라 결정 항목을 열어 그 줄을 설명하는지 확인해야 한다.
+- 결정 주체(`[사용자]`)와 번복 승인 근거는 기록하는 에이전트가 직접 쓴다. CI는 형식만 보고, 근거가 실제 승인을 가리키는지는 `/traceability:check-reversal`이 확인한다.
+- 클라우드 세션에서는 setup script로 설치하지 않으면 플러그인이 로드되지 않는다(위 "설치").
 
 ## 개발
 

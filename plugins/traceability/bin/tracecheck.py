@@ -545,7 +545,8 @@ def enclosing_method(lines: list[str], idx: int) -> str | None:
         m = re.match(r"(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\(|\w+\s*=>)", text)
         if m:
             return m.group(1)
-        if i == idx or indent_level(raw) > 2:
+        # 물은 줄이 선언 줄 자체여도 그 메서드로 본다(호출 줄은 JAVA_DECL_RE의 "타입 이름(" 모양에 맞지 않는다).
+        if indent_level(raw) > 2:
             continue
         m = JAVA_DECL_RE.match(text)
         if m and m.group(1) not in CONTROL_WORDS and m.group(2) not in CONTROL_WORDS and "=" not in text.split("(")[0]:
@@ -568,15 +569,69 @@ def location_match(loc: str, path: str, method: str | None) -> int:
     return 2 if method and meth.rstrip("()") == method else 0
 
 
+PR_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
+
+
+def pr_head(number: str) -> str | None:
+    """PR의 원래 브랜치 head. 로컬에 없으면 origin의 refs/pull/N/head를 받아 온다."""
+    for ref in (f"refs/pull/{number}/head", f"refs/traceability/pull/{number}"):
+        out = git("rev-parse", "--verify", "-q", ref + "^{commit}", check=False).strip()
+        if out:
+            return out
+    git("fetch", "-q", "origin", f"+refs/pull/{number}/head:refs/traceability/pull/{number}", check=False)
+    out = git("rev-parse", "--verify", "-q", f"refs/traceability/pull/{number}^{{commit}}", check=False).strip()
+    return out or None
+
+
+def pr_origin_commit(sha: str, path: str, orig_line: int) -> tuple[str, str] | None:
+    """squash 커밋 sha의 orig_line 줄을 PR 원래 커밋들 안에서 다시 blame한다. (커밋, PR 번호) 또는 None."""
+    msg = commit_message(sha)
+    m = PR_SUBJECT_RE.search(msg.splitlines()[0] if msg else "")
+    if not m:
+        return None
+    head = pr_head(m.group(1))
+    parent = parent_of(sha)
+    if not head or not parent:
+        return None
+    s_lines = (file_at(sha, path) or "").splitlines()
+    h_lines = (file_at(head, path) or "").splitlines()
+    if not (0 < orig_line <= len(s_lines)) or not h_lines:
+        return None
+    text = s_lines[orig_line - 1]
+    if orig_line <= len(h_lines) and h_lines[orig_line - 1] == text:
+        n = orig_line
+    else:
+        same = [i + 1 for i, t in enumerate(h_lines) if t == text]
+        if not same:
+            return None
+        n = min(same, key=lambda i: abs(i - orig_line))
+    base = git("merge-base", parent, head, check=False).strip()
+    if not base:
+        return None
+    out = git("blame", "-w", "-M", "-C", "--porcelain", "-L", f"{n},{n}", f"{base}..{head}", "--", path, check=False)
+    if not out or "\nboundary" in out:
+        return None
+    return out.split()[0], m.group(1)
+
+
 def run_trace(args) -> int:
     cfg = load_config()
     path, _, line = args.location.rpartition(":")
     if not path or not line.isdigit():
         raise SystemExit("위치는 `파일:줄` 형식입니다. 예: backend/src/Foo.java:42")
     blame = git("blame", "-w", "-M", "-C", "--porcelain", "-L", f"{line},{line}", "--", path)
-    sha = blame.split()[0]
+    header = blame.split()
+    sha, orig_line = header[0], int(header[1])
+    fm = re.search(r"^filename (.+)$", blame, flags=re.MULTILINE)
+    orig_path = fm.group(1) if fm else path
     msg = commit_message(sha)
-    trailer_ids = decision_trailers(msg)
+    origin = pr_origin_commit(sha, orig_path, orig_line)
+    source, source_msg, via = sha, msg, "커밋"
+    if origin:
+        o_msg = commit_message(origin[0])
+        if decision_trailers(o_msg):
+            source, source_msg, via = origin[0], o_msg, f"PR #{origin[1]}의 원래 커밋"
+    trailer_ids = decision_trailers(source_msg)
     found, _ = decisions_at(cfg, "WORKTREE")
     content = read_rev("WORKTREE", path) or ""
     method = enclosing_method(content.splitlines(), int(line) - 1)
@@ -584,34 +639,41 @@ def run_trace(args) -> int:
     def score(d: Decision) -> int:
         return max((location_match(loc, path, method) for loc in d.locations), default=0)
 
-    # 후보: 커밋 트레일러의 결정 + `위치:`가 이 줄과 맞는 모든 결정
-    ids = set(trailer_ids) | {i for i, d in found.items() if score(d) > 0}
+    # 후보: 그 줄을 쓴 커밋의 트레일러 + `위치:`가 메서드까지 맞는 결정
+    ids = set(trailer_ids) | {i for i, d in found.items() if score(d) == 2}
     rows = []
     for i in ids:
         d = found.get(i)
         if d is None:
-            rows.append({"id": i, "missing": True, "match": -1})
+            rows.append({"id": i, "missing": True, "match": -1, "in_commit": True})
             continue
         rows.append({"id": i, "path": d.path, "line": d.line, "decider": d.decider, "text": summary_of(d, cfg),
                      "locations": d.locations, "match": score(d), "in_commit": i in trailer_ids})
-    rows.sort(key=lambda r: (-r["match"], r["id"]))
+    rows.sort(key=lambda r: (-(r["match"] == 2), -r["in_commit"], -r["match"], r["id"]))
     out = {"location": args.location, "commit": sha, "subject": msg.splitlines()[0] if msg else "",
-           "method": method, "decisions": rows}
+           "source_commit": source, "source": via, "method": method, "decisions": rows}
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
-    label = {2: "위치 일치(메서드)", 1: "위치 일치(파일)", 0: "커밋에만 있음", -1: ""}
+
+    def label(r: dict) -> str:
+        if r["match"] == 2:
+            return "위치 일치(메서드)" if r["in_commit"] else "위치 일치(메서드, 다른 커밋)"
+        if r["match"] == 1:
+            return "같은 파일(클래스 단위 위치)"
+        return "커밋 후보"
+
     print(f"{args.location} ({method or '메서드 모름'}) ← {sha[:7]} {out['subject']}")
+    if source != sha:
+        print(f"  {via}: {source[:7]} {source_msg.splitlines()[0]}")
     if not rows:
         print("  Decision: 트레일러 없음, `위치:`가 맞는 결정 없음")
-    matched = [r for r in rows if r["match"] > 0]
-    if trailer_ids and not matched:
-        print("  `위치:`가 이 줄과 맞는 결정 없음. 아래는 커밋의 트레일러 전체다.")
+    print("  후보는 순서일 뿐이다. 결정 항목을 열어 이 줄을 설명하는지 확인한다. 설명하는 항목이 없으면 \"결정 없음\".")
     for r in rows:
         if r.get("missing"):
             print(f"  {r['id']}: notes.md에서 찾지 못함")
         else:
-            print(f"  [{label[r['match']]}] {r['id']} [{r['decider']}] {r['path']}:{r['line']} {r['text']}")
+            print(f"  [{label(r)}] {r['id']} [{r['decider']}] {r['path']}:{r['line']} {r['text']}")
     return 0
 
 
