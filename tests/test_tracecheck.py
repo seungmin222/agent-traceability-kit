@@ -321,9 +321,34 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 0)
         lines = [l for l in out.splitlines() if "D-rental-cancel" in l]
         self.assertIn("위치 일치(메서드)] D-rental-cancel-01", lines[0])
-        self.assertIn("커밋에만 있음] D-rental-cancel-02", lines[1])
+        self.assertIn("커밋 후보] D-rental-cancel-02", lines[1])
         code, out = self.repo.run("trace", "src/CancelService.java:6")
         self.assertIn("위치 일치(메서드)] D-rental-cancel-02", [l for l in out.splitlines() if "D-rental" in l][0])
+
+    def test_trace_follows_pr_commits_after_squash(self):
+        r = self.repo
+        d1 = D1 + "\n  - 위치: Fee"
+        r.commit({NOTES: notes(d1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        r.commit({"src/Fee.java": "class Fee {\n\tint free = 0;\n}\n"}, "feat: fee (REQ-018)\n\nDecision: D-rental-cancel-01")
+        r.commit({"src/Reason.java": "class Reason {\n\tint len = 1;\n}\n"}, "feat: reason (REQ-018)\n\nDecision: D-rental-cancel-02")
+        branch_head = r.git("rev-parse", "HEAD").strip()
+        r.git("switch", "-q", "develop")
+        r.git("merge", "-q", "--squash", "feat/rental-cancel")
+        r.git("commit", "-q", "-m", "feat: 취소 (#7)\n\n* a\nDecision: D-rental-cancel-01, D-rental-cancel-02\n* fee\nDecision: D-rental-cancel-01\n* reason\nDecision: D-rental-cancel-02")
+        r.git("update-ref", "refs/pull/7/head", branch_head)
+        code, out = r.run("trace", "src/Reason.java:2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PR #7의 원래 커밋", out)
+        self.assertIn("D-rental-cancel-02", out)
+        self.assertNotIn("D-rental-cancel-01", out)
+        code, out = r.run("trace", "src/Fee.java:2")
+        self.assertIn("[같은 파일(클래스 단위 위치)] D-rental-cancel-01", out)
+        self.assertNotIn("D-rental-cancel-02", out)
+        # PR ref가 없으면 squash 커밋의 트레일러 전체로 돌아간다
+        r.git("update-ref", "-d", "refs/pull/7/head")
+        code, out = r.run("trace", "src/Reason.java:2")
+        self.assertIn("D-rental-cancel-01", out)
+        self.assertIn("D-rental-cancel-02", out)
 
     def test_squash_body_keeps_trailers(self):
         """COMMIT_MESSAGES squash: 트레일러가 본문 중간에 있어도 찾는다."""

@@ -116,7 +116,7 @@ python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 # �
 
 ## squash 머지와 함께 쓰기
 
-GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. 다만 squash 커밋 하나에 브랜치의 결정이 모두 모이므로, 줄 단위로 결정을 좁히는 것은 결정 항목의 `위치:`가 맡습니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
+GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMIT_MESSAGES)이면 브랜치 커밋 메시지가 squash 커밋 본문에 이어 붙어서 `Decision:` 줄이 남습니다. `tracecheck`는 트레일러를 본문 어디에서든 찾으므로, 머지 뒤에도 `trace`가 동작합니다. 다만 squash 커밋 하나에 브랜치의 결정이 모두 모이므로, `trace`는 squash 제목의 `(#번호)`로 PR의 원래 커밋(GitHub가 남겨 두는 `refs/pull/<번호>/head`)을 받아 그 줄을 실제로 쓴 커밋의 트레일러로 좁힙니다. 그래서 코드 커밋에는 그 커밋이 구현한 결정만 적습니다. 결정 항목의 `위치:`는 그 안에서 순서를 정하는 보조입니다. **PR 제목·본문**으로 squash하는 설정이면 PR 본문에 `Decision:` 줄을 넣어야 합니다.
 
 ## 알려진 한계
 
