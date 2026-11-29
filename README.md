@@ -28,7 +28,7 @@
 | --- | --- |
 | `/traceability:check-reversal [base]` | 브랜치에서 바뀐 결정을 검토: 규칙 위반, "정정"으로 위장한 번복, 승인 근거 없는 `[사용자]` 결정 번복, 기존 결정과의 충돌 |
 | `/traceability:pr-decisions [base]` | PR 본문에 넣을 `## 결정` 표 생성 |
-| `/traceability:trace <파일:줄>` | 코드 위치에서 결정 항목 찾기 |
+| `/traceability:trace <파일:줄> [파일:줄 ...]` | 코드 위치에서 결정 항목 찾기. 후보마다 줄 근거와 결정 원문을 함께 보여 줌 |
 
 ### 검사 규칙 (`tracecheck check`)
 
@@ -111,7 +111,7 @@ claude plugin install traceability@agent-traceability-kit
 ```bash
 python3 plugins/traceability/bin/tracecheck.py check --base origin/develop   # PR 범위 전체
 python3 plugins/traceability/bin/tracecheck.py lint                          # notes.md 형식만
-python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 # 코드 → 결정
+python3 plugins/traceability/bin/tracecheck.py trace backend/src/Foo.java:42 backend/src/Bar.java:7 # 코드 → 결정
 ```
 
 ## squash 머지와 함께 쓰기
@@ -120,6 +120,7 @@ GitHub의 squash 커밋 메시지 설정이 **Default to commit messages**(COMMI
 
 ## 알려진 한계
 
+- `trace`의 줄 근거는 식별자 겹침이라, 결정 본문이 코드 이름을 쓰지 않으면 근거 없음으로 나온다(예: DTO 이름이 결정에 없을 때). "줄 근거 없음"은 "결정 없음"의 후보일 뿐 판정이 아니다.
 - `trace`의 위치 대응은 휴리스틱이다. 감싸는 메서드는 들여쓰기와 선언 모양(Java·JS·Python)으로 찾고, 클래스 단위 `위치:`는 그 클래스의 모든 줄과 "파일 일치"로 맞는다. 결과의 `[위치 일치]`는 후보 순서일 뿐이라 결정 항목을 열어 그 줄을 설명하는지 확인해야 한다.
 - 결정 주체(`[사용자]`)와 번복 승인 근거는 기록하는 에이전트가 직접 쓴다. CI는 형식만 보고, 근거가 실제 승인을 가리키는지는 `/traceability:check-reversal`이 확인한다.
 - 클라우드 세션에서는 setup script로 설치하지 않으면 플러그인이 로드되지 않는다(위 "설치").
