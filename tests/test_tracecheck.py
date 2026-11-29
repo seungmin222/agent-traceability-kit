@@ -191,6 +191,35 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[reversal]", out)
 
+    def test_adding_location_is_not_an_edit(self):
+        # 머지된 결정에 나중에 `위치:`만 붙이면 트레일러·번복 표시 없이 통과한다.
+        self.repo.commit({NOTES: notes(D1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        self.repo.git("switch", "-q", "develop")
+        self.repo.git("merge", "-q", "--ff-only", "feat/rental-cancel")
+        self.repo.git("switch", "-q", "-c", "feat/next")
+        located = D1 + "\n  - 위치: CancelService#cancel"
+        self.repo.commit({NOTES: notes(located, D2)}, "docs: 위치 추가 (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("[commit-decision]", out)
+        self.assertNotIn("[reversal]", out)
+        # 위치를 고쳐도 마찬가지다.
+        moved = D1 + "\n  - 위치: CancelService#cancel, RefundPolicy"
+        self.repo.commit({NOTES: notes(moved, D2)}, "docs: 위치 수정 (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_location_plus_text_change_still_edit(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.git("switch", "-q", "develop")
+        self.repo.git("merge", "-q", "--ff-only", "feat/rental-cancel")
+        self.repo.git("switch", "-q", "-c", "feat/next")
+        changed = D1.replace("수수료가 없다", "수수료 10%") + "\n  - 위치: CancelService#cancel"
+        self.repo.commit({NOTES: notes(changed)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[reversal]", out)
+
     def _base_with_d1(self):
         self.repo.commit({NOTES: notes(D1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
         self.repo.git("switch", "-q", "develop")
