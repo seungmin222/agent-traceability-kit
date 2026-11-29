@@ -130,8 +130,8 @@ class Decision:
     locations: list[str] = field(default_factory=list)  # `위치:`에 적은 코드 위치
 
     def body(self, cfg: dict) -> str:
-        """표시를 뺀 결정 본문. 본문이 바뀌었는지 비교할 때 쓴다."""
-        return normalize(strip_markers(self.text, cfg))
+        """표시·`위치:` 줄을 뺀 결정 본문. 본문이 바뀌었는지 비교할 때 쓴다."""
+        return normalize(strip_markers(strip_locations(self.text, cfg), cfg))
 
 
 @dataclass
@@ -166,6 +166,13 @@ def marker_re(cfg: dict) -> re.Pattern:
 
 def strip_markers(text: str, cfg: dict) -> str:
     return marker_re(cfg).sub("", text)
+
+
+def strip_locations(text: str, cfg: dict) -> str:
+    """`  - 위치: …` 하위 항목 줄을 뺀다. 위치는 결정의 뜻이 아니라 코드와 잇는 색인이라,
+    붙이거나 고쳐도 결정 수정(트레일러·번복 표시 대상)으로 보지 않는다."""
+    label = re.escape(cfg.get("location_label", "위치"))
+    return re.sub(r"(?m)^[ \t]+(?:[-*+]|\d+[.)])[ \t]+" + label + r"\s*[:：].*(?:\n|$)", "", text)
 
 
 def normalize(text: str) -> str:
@@ -295,7 +302,7 @@ def diff_decisions(old: dict[str, Decision], new: dict[str, Decision], cfg: dict
         if o is None:
             changes.append(Change("added", d, None))
             continue
-        if normalize(o.text) == normalize(d.text):
+        if normalize(strip_locations(o.text, cfg)) == normalize(strip_locations(d.text, cfg)):
             continue
         new_markers = d.markers[len(o.markers):] if d.markers[: len(o.markers)] == o.markers else d.markers
         kinds = {m[0] for m in new_markers}
