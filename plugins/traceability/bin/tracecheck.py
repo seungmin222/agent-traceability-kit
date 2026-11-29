@@ -36,6 +36,10 @@ DEFAULTS = {
     # 결정 문장을 바꿀 때 붙이는 표시. 번복=뜻이 바뀜, 정정=표현만 바뀜.
     "reversal_marker": "번복",
     "correction_marker": "정정",
+    # [사용자] 결정을 번복할 때 표시 안에 있어야 하는 승인 근거(링크·메시지 id 등).
+    "approval_pattern": r"(https?://\S+|cmsg_\w+|승인[:：]\s*\S+)",
+    # 결정 항목 안에서 그 결정이 적용된 코드 위치를 적는 표지. 예: `위치: Inquiry#canTransitTo`
+    "location_label": "위치",
 }
 
 CONFIG_FILE = ".traceability.json"
@@ -122,7 +126,8 @@ class Decision:
     text: str
     path: str
     line: int
-    markers: list[tuple[str, str, str]] = field(default_factory=list)  # (kind, date, decider)
+    markers: list[tuple[str, str, str, str]] = field(default_factory=list)  # (kind, date, decider, 표시 전체)
+    locations: list[str] = field(default_factory=list)  # `위치:`에 적은 코드 위치
 
     def body(self, cfg: dict) -> str:
         """표시를 뺀 결정 본문. 본문이 바뀌었는지 비교할 때 쓴다."""
@@ -167,6 +172,18 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def parse_locations(text: str, cfg: dict) -> list[str]:
+    """`위치: A#m, path/B.java` → ["A#m", "path/B.java"]."""
+    out: list[str] = []
+    label = re.escape(cfg.get("location_label", "위치"))
+    for m in re.finditer(label + r"\s*[:：]\s*([^\n]+)", text):
+        for tok in re.split(r"[,·]\s*|\s+", m.group(1)):
+            tok = tok.strip("`'\"()[].;")
+            if tok and re.search(r"[A-Za-z]", tok):
+                out.append(tok)
+    return out
+
+
 def parse_notes(content: str, path: str, cfg: dict) -> tuple[list[Decision], list[Problem]]:
     decisions: list[Decision] = []
     problems: list[Problem] = []
@@ -180,8 +197,9 @@ def parse_notes(content: str, path: str, cfg: dict) -> tuple[list[Decision], lis
         nonlocal current
         if current is not None:
             current.markers = [
-                (m["kind"], m["date"], m["decider"]) for m in m_re.finditer(current.text)
+                (m["kind"], m["date"], m["decider"], m.group(0)) for m in m_re.finditer(current.text)
             ]
+            current.locations = parse_locations(current.text, cfg)
             decisions.append(current)
             current = None
 
@@ -199,9 +217,9 @@ def parse_notes(content: str, path: str, cfg: dict) -> tuple[list[Decision], lis
             if level == 1:
                 excluded = False
             else:
-                excluded = any(title.startswith(h) for h in cfg["non_decision_headings"])
+                excluded = any(re.match(re.escape(h) + r"(?=$|[\s(:·,])", title) for h in cfg["non_decision_headings"])
             continue
-        if re.match(r"^[-*] ", line):
+        if re.match(r"^(?:[-*+]|\d+[.)]) ", line):
             close()
             if excluded:
                 continue
@@ -280,7 +298,7 @@ def diff_decisions(old: dict[str, Decision], new: dict[str, Decision], cfg: dict
         if normalize(o.text) == normalize(d.text):
             continue
         new_markers = d.markers[len(o.markers):] if d.markers[: len(o.markers)] == o.markers else d.markers
-        kinds = {k for k, _, _ in new_markers}
+        kinds = {m[0] for m in new_markers}
         if cfg["reversal_marker"] in kinds:
             changes.append(Change("reversed", d, o))
         elif cfg["correction_marker"] in kinds:
@@ -313,6 +331,12 @@ def change_problems(changes: list[Change], cfg: dict, where_prefix: str = "") ->
                 problems.append(
                     Problem("reversal", f"{where_prefix}{c.new.path}:{c.new.line}",
                             f"`{c.id}`는 [{human}] 결정이라 [{human}]만 번복할 수 있습니다.")
+                )
+            elif c.kind == "reversed" and cfg.get("approval_pattern") and not re.search(cfg["approval_pattern"], last[3]):
+                problems.append(
+                    Problem("reversal", f"{where_prefix}{c.new.path}:{c.new.line}",
+                            f"`{c.id}`의 [{human}] 번복 표시에 승인 근거(승인 메시지·결정 카드 링크)가 없습니다. "
+                            f"예: `({cfg['reversal_marker']} YYYY-MM-DD [{human}] 까닭, 승인: <링크>)`")
                 )
         if c.new is not None and c.old is not None and c.old.decider == human and c.new.decider != human:
             problems.append(
@@ -405,6 +429,12 @@ def run_check(args) -> int:
     base_all, _ = decisions_at(cfg, base)
     changes = diff_decisions(base_all, head_all, cfg)
     problems += change_problems(changes, cfg)
+    # 트레일러에 적은 ID는 head의 notes.md에 있어야 한다(오타·없는 결정 방지).
+    for sha in commits:
+        unknown = sorted(i for i in decision_trailers(commit_message(sha)) if i not in head_all)
+        if unknown:
+            problems.append(Problem("commit-decision", f"커밋 {sha[:7]}",
+                                    "`Decision:` 트레일러의 ID가 notes.md에 없습니다: " + ", ".join(unknown)))
     report(problems, changes, commits, args)
     return 1 if problems and not args.warn_only else 0
 
@@ -474,7 +504,7 @@ def decisions_markdown(changes: list[Change], cfg: dict) -> str:
         d = c.new or c.old
         text = summary_of(d, cfg).replace("|", "\\|")
         if c.kind in ("reversed", "corrected"):
-            k, date, who = c.new.markers[-1]
+            _, date, who, _ = c.new.markers[-1]
             label = f"{KIND_LABEL[c.kind]} ({date}, {who})"
         else:
             label = KIND_LABEL[c.kind]
@@ -482,37 +512,99 @@ def decisions_markdown(changes: list[Change], cfg: dict) -> str:
     return "\n".join(lines)
 
 
+CONTROL_WORDS = {"if", "for", "while", "switch", "catch", "return", "new", "else", "try", "synchronized", "do",
+                 "throw", "case", "await", "yield"}
+JAVA_DECL_RE = re.compile(
+    r"^(?:(?:public|private|protected|static|final|abstract|synchronized|default|native)\s+)*"
+    r"(?:<[^>]+>\s+)?([\w<>\[\],.?]+)\s+(\w+)\s*\("
+)
+
+
+def indent_level(raw: str) -> int:
+    ws = raw[: len(raw) - len(raw.lstrip())]
+    return ws.count("\t") + ws.count(" ") // 4
+
+
+def enclosing_method(lines: list[str], idx: int) -> str | None:
+    """idx(0부터) 줄을 감싸는 메서드·함수 이름을 위로 거슬러 찾는다(Java·JS·Python 휴리스틱)."""
+    for i in range(min(idx, len(lines) - 1), -1, -1):
+        raw = lines[i]
+        text = raw.strip()
+        if not text or text.startswith(("//", "*", "/*", "@", "#")):
+            continue
+        m = re.match(r"(?:async\s+)?def\s+(\w+)|(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)", text)
+        if m:
+            return m.group(1) or m.group(2)
+        m = re.match(r"(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\(|\w+\s*=>)", text)
+        if m:
+            return m.group(1)
+        if i == idx or indent_level(raw) > 2:
+            continue
+        m = JAVA_DECL_RE.match(text)
+        if m and m.group(1) not in CONTROL_WORDS and m.group(2) not in CONTROL_WORDS and "=" not in text.split("(")[0]:
+            return m.group(2)
+    return None
+
+
+def location_match(loc: str, path: str, method: str | None) -> int:
+    """2 = 파일·메서드 일치, 1 = 파일 일치(위치에 메서드 없음), 0 = 불일치."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    target, _, meth = loc.partition("#")
+    if "/" in target or "." in target:
+        file_ok = path.endswith(target) or os.path.splitext(path)[0].endswith(target)
+    else:
+        file_ok = target == stem
+    if not file_ok:
+        return 0
+    if not meth:
+        return 1
+    return 2 if method and meth.rstrip("()") == method else 0
+
+
 def run_trace(args) -> int:
     cfg = load_config()
     path, _, line = args.location.rpartition(":")
     if not path or not line.isdigit():
         raise SystemExit("위치는 `파일:줄` 형식입니다. 예: backend/src/Foo.java:42")
-    blame = git("blame", "--porcelain", "-L", f"{line},{line}", "--", path)
+    blame = git("blame", "-w", "-M", "-C", "--porcelain", "-L", f"{line},{line}", "--", path)
     sha = blame.split()[0]
     msg = commit_message(sha)
-    ids = sorted(decision_trailers(msg))
+    trailer_ids = decision_trailers(msg)
     found, _ = decisions_at(cfg, "WORKTREE")
-    out = {
-        "location": args.location,
-        "commit": sha,
-        "subject": msg.splitlines()[0] if msg else "",
-        "decisions": [
-            {"id": i, "path": found[i].path, "line": found[i].line, "decider": found[i].decider,
-             "text": summary_of(found[i], cfg)} if i in found else {"id": i, "missing": True}
-            for i in ids
-        ],
-    }
+    content = read_rev("WORKTREE", path) or ""
+    method = enclosing_method(content.splitlines(), int(line) - 1)
+
+    def score(d: Decision) -> int:
+        return max((location_match(loc, path, method) for loc in d.locations), default=0)
+
+    # 후보: 커밋 트레일러의 결정 + `위치:`가 이 줄과 맞는 모든 결정
+    ids = set(trailer_ids) | {i for i, d in found.items() if score(d) > 0}
+    rows = []
+    for i in ids:
+        d = found.get(i)
+        if d is None:
+            rows.append({"id": i, "missing": True, "match": -1})
+            continue
+        rows.append({"id": i, "path": d.path, "line": d.line, "decider": d.decider, "text": summary_of(d, cfg),
+                     "locations": d.locations, "match": score(d), "in_commit": i in trailer_ids})
+    rows.sort(key=lambda r: (-r["match"], r["id"]))
+    out = {"location": args.location, "commit": sha, "subject": msg.splitlines()[0] if msg else "",
+           "method": method, "decisions": rows}
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
-    else:
-        print(f"{args.location} ← {sha[:7]} {out['subject']}")
-        if not ids:
-            print("  Decision: 트레일러 없음")
-        for d in out["decisions"]:
-            if d.get("missing"):
-                print(f"  {d['id']}: notes.md에서 찾지 못함")
-            else:
-                print(f"  {d['id']} [{d['decider']}] {d['path']}:{d['line']} {d['text']}")
+        return 0
+    label = {2: "위치 일치(메서드)", 1: "위치 일치(파일)", 0: "커밋에만 있음", -1: ""}
+    print(f"{args.location} ({method or '메서드 모름'}) ← {sha[:7]} {out['subject']}")
+    if not rows:
+        print("  Decision: 트레일러 없음, `위치:`가 맞는 결정 없음")
+    matched = [r for r in rows if r["match"] > 0]
+    if trailer_ids and not matched:
+        print("  `위치:`가 이 줄과 맞는 결정 없음. 아래는 커밋의 트레일러 전체다.")
+    for r in rows:
+        if r.get("missing"):
+            print(f"  {r['id']}: notes.md에서 찾지 못함")
+        else:
+            print(f"  [{label[r['match']]}] {r['id']} [{r['decider']}] {r['path']}:{r['line']} {r['text']}")
     return 0
 
 

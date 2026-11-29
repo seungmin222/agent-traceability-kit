@@ -107,6 +107,27 @@ class ParseTest(unittest.TestCase):
         _, ps = tracecheck.parse_notes(notes(D1, extra="```\n- 예시\n```\n"), NOTES, self.cfg)
         self.assertEqual(ps, [])
 
+    def test_numbered_and_plus_bullets_are_checked(self):
+        _, ps = tracecheck.parse_notes(notes(D1, "1. 번호 목록 결정", "+ 더하기 글머리 결정"), NOTES, self.cfg)
+        self.assertEqual([p.rule for p in ps], ["decision-format", "decision-format"])
+
+    def test_heading_must_be_excluded_word_not_prefix(self):
+        _, ps = tracecheck.parse_notes(notes(D1, extra="## 참고한 정책\n- 연체료 2배\n## 참고 (링크)\n- 링크\n"), NOTES, self.cfg)
+        self.assertEqual([p.rule for p in ps], ["decision-format"])
+        self.assertIn("연체료", notes(D1, extra="## 참고한 정책\n- 연체료 2배\n").splitlines()[int(ps[0].where.rsplit(":", 1)[1]) - 1])
+
+    def test_locations(self):
+        d = D1 + "\n  - 위치: `CancelService#cancel`, rental/Fee.java · RefundPolicy"
+        ds, _ = tracecheck.parse_notes(notes(d), NOTES, self.cfg)
+        self.assertEqual(ds[0].locations, ["CancelService#cancel", "rental/Fee.java", "RefundPolicy"])
+
+    def test_enclosing_method(self):
+        src = ["public class A {", "\tpublic void cancel(Long id,", "\t\t\tString why) {",
+               "\t\tif (x) {", "\t\t\tfoo(bar);", "\t\t}", "\t}", "\tprivate static int fee() {", "\t\treturn calc(1);", "\t}"]
+        self.assertEqual(tracecheck.enclosing_method(src, 4), "cancel")
+        self.assertEqual(tracecheck.enclosing_method(src, 8), "fee")
+        self.assertEqual(tracecheck.enclosing_method(["export function useX() {", "  return go(1);"], 1), "useX")
+
     def test_glob(self):
         r = tracecheck.glob_to_regex("docs/prompts/**/notes.md")
         self.assertTrue(r.match("docs/prompts/feat/a/notes.md"))
@@ -178,7 +199,7 @@ class CheckTest(unittest.TestCase):
 
     def test_user_reversal_by_user_passes(self):
         self._base_with_d1()
-        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경)"
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경, 승인: https://example.com/msg/1)"
         self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
         code, out = self.check()
         self.assertEqual(code, 0, out)
@@ -242,6 +263,35 @@ class CheckTest(unittest.TestCase):
         code, out = self.repo.run("trace", "src/A.java:2")
         self.assertEqual(code, 0)
         self.assertIn("D-rental-cancel-01 [사용자] " + NOTES, out)
+
+    def test_unknown_trailer_id_fails(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.commit({"a.java": "x"}, "feat: b (REQ-018)\n\nDecision: D-rental-cancel-99")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("D-rental-cancel-99", out)
+
+    def test_user_reversal_without_approval_fails(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("승인 근거", out)
+
+    def test_trace_ranks_by_location(self):
+        d1 = D1 + "\n  - 위치: CancelService#cancel"
+        d2 = D2 + "\n  - 위치: CancelService#reason"
+        self.repo.commit({NOTES: notes(d1, d2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        src = "class CancelService {\n\tvoid cancel() {\n\t\tfree();\n\t}\n\tvoid reason() {\n\t\tcount();\n\t}\n}\n"
+        self.repo.commit({"src/CancelService.java": src}, "feat: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        code, out = self.repo.run("trace", "src/CancelService.java:3")
+        self.assertEqual(code, 0)
+        lines = [l for l in out.splitlines() if "D-rental-cancel" in l]
+        self.assertIn("위치 일치(메서드)] D-rental-cancel-01", lines[0])
+        self.assertIn("커밋에만 있음] D-rental-cancel-02", lines[1])
+        code, out = self.repo.run("trace", "src/CancelService.java:6")
+        self.assertIn("위치 일치(메서드)] D-rental-cancel-02", [l for l in out.splitlines() if "D-rental" in l][0])
 
     def test_squash_body_keeps_trailers(self):
         """COMMIT_MESSAGES squash: 트레일러가 본문 중간에 있어도 찾는다."""
