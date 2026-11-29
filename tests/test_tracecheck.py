@@ -320,10 +320,13 @@ class CheckTest(unittest.TestCase):
         code, out = self.repo.run("trace", "src/CancelService.java:3")
         self.assertEqual(code, 0)
         lines = [l for l in out.splitlines() if "D-rental-cancel" in l]
-        self.assertIn("위치 일치(메서드)] D-rental-cancel-01", lines[0])
-        self.assertIn("커밋 후보] D-rental-cancel-02", lines[1])
+        self.assertIn("위치 일치(메서드), 줄 근거 없음] D-rental-cancel-01", lines[0])
+        self.assertIn("커밋 후보, 줄 근거 없음] D-rental-cancel-02", lines[1])
         code, out = self.repo.run("trace", "src/CancelService.java:6")
-        self.assertIn("위치 일치(메서드)] D-rental-cancel-02", [l for l in out.splitlines() if "D-rental" in l][0])
+        self.assertIn("위치 일치(메서드), 줄 근거 없음] D-rental-cancel-02", [l for l in out.splitlines() if "D-rental" in l][0])
+        # 선언 줄은 메서드 위치 일치를 그 줄의 근거로 본다
+        code, out = self.repo.run("trace", "src/CancelService.java:2")
+        self.assertIn("줄 근거: 메서드 선언 줄] D-rental-cancel-01", out)
 
     def test_trace_follows_pr_commits_after_squash(self):
         r = self.repo
@@ -342,13 +345,46 @@ class CheckTest(unittest.TestCase):
         self.assertIn("D-rental-cancel-02", out)
         self.assertNotIn("D-rental-cancel-01", out)
         code, out = r.run("trace", "src/Fee.java:2")
-        self.assertIn("[같은 파일(클래스 단위 위치)] D-rental-cancel-01", out)
+        self.assertIn("[같은 파일(클래스 단위 위치), 줄 근거 없음] D-rental-cancel-01", out)
         self.assertNotIn("D-rental-cancel-02", out)
         # PR ref가 없으면 squash 커밋의 트레일러 전체로 돌아간다
         r.git("update-ref", "-d", "refs/pull/7/head")
         code, out = r.run("trace", "src/Reason.java:2")
         self.assertIn("D-rental-cancel-01", out)
         self.assertIn("D-rental-cancel-02", out)
+
+    def test_trace_line_evidence(self):
+        """그 줄의 식별자가 결정 본문에 나오는 후보를 앞에 두고, 같은 notes.md에서 본문만 맞는 결정도 찾는다."""
+        da = "- **D-rental-cancel-01** [에이전트] 사유는 OWNER_CANCEL·NO_SHOW 두 개만 둔다. 왜: 부르는 곳이 둘뿐."
+        db = "- **D-rental-cancel-02** [에이전트] 취소 기록에 UK(rental_id, reason)를 둔다. 왜: 중복 방지.\n  - 위치: V1__cancel.sql"
+        dc = "- **D-rental-cancel-03** [에이전트] 취소 이력은 지우지 않는다. 왜: 분쟁 대응."
+        self.repo.commit({NOTES: notes(da, db, dc)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02, D-rental-cancel-03")
+        sql = "CREATE TABLE cancels (\n  reason VARCHAR(30) NOT NULL COMMENT 'OWNER_CANCEL, NO_SHOW',\n  rental_id BIGINT\n);\n"
+        self.repo.commit({"db/V1__cancel.sql": sql}, "feat: a (REQ-018)\n\nDecision: D-rental-cancel-02")
+        code, out = self.repo.run("trace", "db/V1__cancel.sql:2", "db/V1__cancel.sql:3")
+        self.assertEqual(code, 0, out)
+        first, second = out.split("## db/V1__cancel.sql:3")
+        rows = [l for l in first.splitlines() if l.strip().startswith("- [")]
+        self.assertIn("본문 일치, 줄 근거: NOSHOW, OWNERCANCEL] D-rental-cancel-01", rows[0])
+        self.assertIn("D-rental-cancel-02", rows[1])
+        self.assertNotIn("D-rental-cancel-03", first)
+        self.assertIn("사유는 OWNER_CANCEL·NO_SHOW 두 개만 둔다", first)  # 결정 원문을 함께 출력
+        self.assertIn("줄 근거: rentalid] D-rental-cancel-02", second)
+
+    def test_line_tokens(self):
+        self.assertEqual(tracecheck.line_tokens("member.getTrustScore(), trust_score"), {"member", "trustscore"})
+        self.assertEqual(tracecheck.line_tokens("public void run(Long id) {"), set())
+        self.assertEqual(tracecheck.line_tokens("Reason.REVIEW, review"), {"reason", "REVIEW", "review"})
+
+    def test_trace_ignores_method_context_words(self):
+        """메서드 여러 줄에 나오는 말(memberId)은 줄 근거가 아니다: 예외 줄은 근거 없음으로 나온다."""
+        d = "- **D-rental-cancel-01** [에이전트] memberId 행을 잠그고 갱신한다. 왜: 동시성.\n  - 위치: Writer#update"
+        self.repo.commit({NOTES: notes(d)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        src = ("class Writer {\n\tvoid update(Long memberId) {\n\t\trepo.lock(memberId)\n"
+               "\t\t\t.orElseThrow(() -> new IllegalStateException(\"x\" + memberId));\n\t}\n}\n")
+        self.repo.commit({"src/Writer.java": src}, "feat: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.repo.run("trace", "src/Writer.java:4")
+        self.assertIn("위치 일치(메서드), 줄 근거 없음] D-rental-cancel-01", out)
 
     def test_squash_body_keeps_trailers(self):
         """COMMIT_MESSAGES squash: 트레일러가 본문 중간에 있어도 찾는다."""

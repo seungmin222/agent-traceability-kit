@@ -614,9 +614,46 @@ def pr_origin_commit(sha: str, path: str, orig_line: int) -> tuple[str, str] | N
     return out.split()[0], m.group(1)
 
 
-def run_trace(args) -> int:
-    cfg = load_config()
-    path, _, line = args.location.rpartition(":")
+CODE_EXTS = {".java", ".kt", ".js", ".jsx", ".ts", ".tsx", ".py", ".go", ".cs", ".swift"}
+TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+STOP_WORDS = {
+    # Java·JS·Python
+    "public", "private", "protected", "static", "final", "void", "return", "class", "record", "interface", "enum",
+    "this", "super", "null", "true", "false", "new", "throw", "throws", "override", "import", "package", "const",
+    "function", "async", "await", "string", "long", "integer", "boolean", "double", "float", "list", "optional",
+    "bigdecimal", "localdate", "localdatetime", "instant", "transactional", "else", "while", "catch", "self", "none",
+    "value", "values", "builder", "build", "test", "assert", "equals", "orelse", "orelsethrow", "stream", "collect",
+    # SQL
+    "create", "table", "alter", "index", "unique", "primary", "foreign", "references", "default", "comment",
+    "varchar", "char", "bigint", "decimal", "datetime", "timestamp", "text", "select", "from", "where", "insert",
+    "into", "update", "delete", "join", "group", "order", "limit", "engine", "charset", "constraint", "current",
+}
+
+
+def norm_token(tok: str) -> str:
+    if tok.isupper() and len(tok) >= 3:  # 상수(REVIEW, OWNER_CANCEL)는 변수 review와 구분한다
+        return tok.replace("_", "")
+    t = re.sub(r"^(get|set|is|has)(?=[A-Z])", "", tok)
+    return t.replace("_", "").lower()
+
+
+def line_tokens(text: str) -> set[str]:
+    """코드 한 줄·결정 본문에서 비교할 식별자. get/set 접두와 밑줄을 지워 trustScore·trust_score·getTrustScore를 같게 본다."""
+    out = set()
+    for tok in TOKEN_RE.findall(text):
+        t = norm_token(tok)
+        if (len(t) >= 4 or t.isupper()) and t.lower() not in STOP_WORDS:
+            out.add(t)
+    return out
+
+
+def decision_tokens(d: Decision, cfg: dict) -> set[str]:
+    text = decision_re(cfg).sub("", strip_markers(strip_locations(d.text, cfg), cfg))
+    return line_tokens(text)
+
+
+def trace_one(location: str, cfg: dict, found: dict[str, Decision]) -> dict:
+    path, _, line = location.rpartition(":")
     if not path or not line.isdigit():
         raise SystemExit("위치는 `파일:줄` 형식입니다. 예: backend/src/Foo.java:42")
     blame = git("blame", "-w", "-M", "-C", "--porcelain", "-L", f"{line},{line}", "--", path)
@@ -632,48 +669,78 @@ def run_trace(args) -> int:
         if decision_trailers(o_msg):
             source, source_msg, via = origin[0], o_msg, f"PR #{origin[1]}의 원래 커밋"
     trailer_ids = decision_trailers(source_msg)
-    found, _ = decisions_at(cfg, "WORKTREE")
-    content = read_rev("WORKTREE", path) or ""
-    method = enclosing_method(content.splitlines(), int(line) - 1)
+    lines = (read_rev("WORKTREE", path) or "").splitlines()
+    idx = int(line) - 1
+    code = lines[idx].strip() if 0 <= idx < len(lines) else ""
+    method = enclosing_method(lines, idx) if os.path.splitext(path)[1] in CODE_EXTS else None
+    on_decl = bool(method and re.search(r"\b" + re.escape(method) + r"\s*\(", code)) and enclosing_method(lines[: idx + 1], idx) == method \
+        and not code.rstrip().endswith(";")
 
     def score(d: Decision) -> int:
         return max((location_match(loc, path, method) for loc in d.locations), default=0)
 
-    # 후보: 그 줄을 쓴 커밋의 트레일러 + `위치:`가 메서드까지 맞는 결정
+    # 후보: 그 줄을 쓴 커밋의 트레일러 + `위치:`가 메서드까지 맞는 결정 + 같은 notes.md에서 이 줄과 식별자가 2개 이상 겹치는 결정
     ids = set(trailer_ids) | {i for i, d in found.items() if score(d) == 2}
+    notes_of = {found[i].path for i in ids if i in found}
+    pool = [d for d in found.values() if d.path in notes_of]
+    toks = {d.id: decision_tokens(d, cfg) for d in pool}
+    # 같은 notes.md의 절반 넘는 결정에 나오는 말(도메인 공통어)은 근거로 치지 않는다.
+    common = {t for t in set().union(*toks.values()) if sum(t in v for v in toks.values()) * 2 > len(pool)} if pool else set()
+    # 그 파일의 3줄 이상에 나오는 말(memberId, review처럼 메서드 전체의 문맥)은 이 줄만의 근거로 치지 않는다.
+    context = {t for t in line_tokens(code) if sum(t in line_tokens(l) for l in lines) >= 3}
+    code_toks = line_tokens(code) - common - context
+    shared = {i: sorted(code_toks & v) for i, v in toks.items()}
+    ids |= {i for i, w in shared.items() if len(w) >= 2}
     rows = []
     for i in ids:
         d = found.get(i)
         if d is None:
-            rows.append({"id": i, "missing": True, "match": -1, "in_commit": True})
+            rows.append({"id": i, "missing": True, "match": -1, "in_commit": True, "evidence": [], "decl": False})
             continue
+        m = score(d)
+        body = normalize(decision_re(cfg).sub("", strip_markers(strip_locations(d.text, cfg), cfg)))
         rows.append({"id": i, "path": d.path, "line": d.line, "decider": d.decider, "text": summary_of(d, cfg),
-                     "locations": d.locations, "match": score(d), "in_commit": i in trailer_ids})
-    rows.sort(key=lambda r: (-(r["match"] == 2), -r["in_commit"], -r["match"], r["id"]))
-    out = {"location": args.location, "commit": sha, "subject": msg.splitlines()[0] if msg else "",
-           "source_commit": source, "source": via, "method": method, "decisions": rows}
+                     "body": body, "locations": d.locations, "match": m, "in_commit": i in trailer_ids,
+                     "evidence": shared.get(i, []), "decl": on_decl and m == 2})
+    rows.sort(key=lambda r: (-(bool(r["evidence"]) or r["decl"]), -len(r["evidence"]), -(r["match"] == 2),
+                             -r["in_commit"], -r["match"], r["id"]))
+    return {"location": location, "code": code, "commit": sha, "subject": msg.splitlines()[0] if msg else "",
+            "source_commit": source, "source": via, "method": method, "decisions": rows}
+
+
+def evidence_label(r: dict) -> str:
+    where = {2: "위치 일치(메서드)", 1: "같은 파일(클래스 단위 위치)"}.get(r["match"], "커밋 후보" if r["in_commit"] else "본문 일치")
+    if r["evidence"]:
+        return f"{where}, 줄 근거: {', '.join(r['evidence'])}"
+    if r["decl"]:
+        return f"{where}, 줄 근거: 메서드 선언 줄"
+    return f"{where}, 줄 근거 없음"
+
+
+def run_trace(args) -> int:
+    cfg = load_config()
+    found, _ = decisions_at(cfg, "WORKTREE")
+    results = [trace_one(loc, cfg, found) for loc in args.locations]
     if args.json:
-        print(json.dumps(out, ensure_ascii=False, indent=1))
+        print(json.dumps(results if len(results) > 1 else results[0], ensure_ascii=False, indent=1))
         return 0
-
-    def label(r: dict) -> str:
-        if r["match"] == 2:
-            return "위치 일치(메서드)" if r["in_commit"] else "위치 일치(메서드, 다른 커밋)"
-        if r["match"] == 1:
-            return "같은 파일(클래스 단위 위치)"
-        return "커밋 후보"
-
-    print(f"{args.location} ({method or '메서드 모름'}) ← {sha[:7]} {out['subject']}")
-    if source != sha:
-        print(f"  {via}: {source[:7]} {source_msg.splitlines()[0]}")
-    if not rows:
-        print("  Decision: 트레일러 없음, `위치:`가 맞는 결정 없음")
-    print("  후보는 순서일 뿐이다. 결정 항목을 열어 이 줄을 설명하는지 확인한다. 설명하는 항목이 없으면 \"결정 없음\".")
-    for r in rows:
-        if r.get("missing"):
-            print(f"  {r['id']}: notes.md에서 찾지 못함")
-        else:
-            print(f"  [{label(r)}] {r['id']} [{r['decider']}] {r['path']}:{r['line']} {r['text']}")
+    print("후보는 순서일 뿐이다. \"줄 근거\"는 그 줄의 식별자·값이 결정 본문에 나오는지다.")
+    print("줄 근거가 있는 후보를 먼저 보고, 모든 후보가 \"줄 근거 없음\"이면 그 줄만의 결정이 없는지(\"결정 없음\") 먼저 검토한다.")
+    for out in results:
+        rows = out["decisions"]
+        print()
+        print(f"## {out['location']} ({out['method'] or '메서드 모름'}) ← {out['commit'][:7]} {out['subject']}")
+        print(f"   코드: {out['code']}")
+        if out["source_commit"] != out["commit"]:
+            print(f"   {out['source']}: {out['source_commit'][:7]}")
+        if not rows:
+            print("   Decision: 트레일러 없음, `위치:`·본문이 맞는 결정 없음 → 결정 없음")
+        for r in rows:
+            if r.get("missing"):
+                print(f"   - {r['id']}: notes.md에서 찾지 못함")
+                continue
+            print(f"   - [{evidence_label(r)}] {r['id']} [{r['decider']}] {r['path']}:{r['line']}")
+            print(f"     {r['body']}")
     return 0
 
 
@@ -730,7 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     d.set_defaults(func=run_decisions)
 
     t = sub.add_parser("trace", help="코드 위치에서 결정 찾기")
-    t.add_argument("location", help="파일:줄")
+    t.add_argument("locations", nargs="+", metavar="파일:줄", help="여러 개를 한 번에 줄 수 있다")
     t.add_argument("--json", action="store_true")
     t.set_defaults(func=run_trace)
 
