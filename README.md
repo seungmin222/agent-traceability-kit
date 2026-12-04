@@ -65,7 +65,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | `decision-format` | 바뀐 `notes.md`에 ID·주체가 없는 결정 항목이 있다 |
 | `decision-id` | ID가 폴더 이름과 맞지 않거나 중복된다 |
 | `commit-decision` | 결정 항목을 추가·수정한 커밋에 그 ID의 `Decision:` 줄이 없다 / `Decision:`의 ID가 PR head의 `notes.md`에 없다 |
-| `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했거나 승인 근거 없이 번복했다, 주체를 바꿨다 |
+| `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했거나 승인 근거(링크·메시지 id, `approval_pattern`) 없이 번복했다, 지난 번복·정정 표시를 고쳤거나 지웠다, 주체를 바꿨다 |
 | `notes-updated` | PR이 코드 파일(`non_code_globs` 밖)을 바꿨는데 결정 기록 파일은 하나도 바꾸지 않았다. 결정이 없는 변경(오타 수정 등)은 PR에 예외 라벨(Action `skip-label`, 기본 `no-decision`)을 붙이면 건너뛴다 |
 
 ### 결정 기록 형식
@@ -143,6 +143,7 @@ bash examples/demo.sh
 | `notes_glob` | `docs/prompts/**/notes.md` | 결정 기록 파일 위치. ID의 `<폴더>`는 이 파일이 든 폴더 이름 |
 | `req_pattern` | `REQ-\d{3}` | 커밋마다 있어야 할 요구사항 ID. 빈 문자열이면 검사 안 함 |
 | `commit_exempt_pattern` | `^(Merge \|Revert ")` | REQ 검사에서 뺄 커밋 제목 |
+| `approval_pattern` | 링크(`https://…`) 또는 `cmsg_…` 메시지 id | `[사용자]` 번복 표시 안에 있어야 할 승인 근거. 다른 플랫폼의 id 형식은 여기에 더한다 |
 | `deciders` | `["사용자", "에이전트"]` | 결정 주체. 첫 값이 사람이며 에이전트가 번복할 수 없다 |
 | `non_decision_headings` | `요약`, `남은 일`, `메모`, `참고` | 이 제목 아래 목록은 결정 항목으로 검사하지 않음 |
 | `require_notes` | `true` | `notes-updated` 규칙을 켤지 |
@@ -225,7 +226,7 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 ## 알려진 한계
 
 - 번복·정정 표시의 까닭 안 괄호는 두 겹까지만 짝을 맞춰 읽는다. 더 깊이 겹치면 표시가 중간에서 끝난 것으로 읽혀 `승인:`을 놓칠 수 있다(v0.4.1까지는 한 겹도 못 읽었다).
-- 결정 주체(`[사용자]`)와 번복 승인 근거는 기록하는 에이전트가 직접 쓴다. CI는 형식만 보고, 근거가 실제 승인을 가리키는지는 `/traceability:check-reversal`(에이전트 판단)이 확인한다.
+- 결정 주체(`[사용자]`)와 번복 승인 근거는 기록하는 에이전트가 직접 쓴다. CI는 승인 근거가 링크·메시지 id 형식인지까지만 보고, 그것이 실제로 그 번복을 승인한 것인지는 `/traceability:check-reversal`(에이전트 판단)이 확인한다.
 - `trace`의 위치 대응은 휴리스틱이다. 감싸는 메서드를 들여쓰기와 선언 모양(Java·JS·Python)으로 찾으므로 다음을 틀린다: `@Query` 텍스트 블록 안 줄을 앞 메서드로 봄, 중첩 클래스·레코드(`PolicyProperties.Trust`)의 `위치:` 미인식, 여러 줄 시그니처의 파라미터 줄, 줄바꿈만 바뀐 줄을 그 커밋 결정의 후보로 냄, SQL 같은 메서드 없는 파일은 파일 단위로만 맞춤.
 - `trace`의 줄 근거는 식별자 겹침이라, 결정 본문이 코드 이름을 쓰지 않으면 "줄 근거 없음"으로 나오고, 단어 하나만 겹치는 결정이 앞에 올 수 있다. 결과는 후보 순서일 뿐이며 결정 원문으로 확인해야 한다.
 - 클라우드·헤드리스 세션은 setup script로 설치하지 않으면 플러그인이 로드되지 않는다([설치 3](#3-플러그인-에이전트-쪽)).
@@ -233,7 +234,7 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 ## 개발
 
 ```bash
-python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 45개
+python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 49개
 bash examples/demo.sh                      # 통합 데모
 scripts/sample_lines.sh <머지 커밋> 5       # 측정용: 커밋이 추가한 코드 줄을 고정 시드로 뽑기
 ```
