@@ -12,13 +12,14 @@ import sys
 
 data = json.load(sys.stdin)
 command = (data.get("tool_input") or {}).get("command", "")
-m = re.search(r"\bgit\s+(?:-C\s+(\S+)\s+)?commit\b", command)
+# `git commit`, `git -C dir commit`, `git -c k=v commit`, `git --no-pager commit` 등 전역 옵션을 앞에 둔 형태도 잡는다.
+m = re.search(r"\bgit((?:\s+(?:-[Cc]\s+\S+|--[\w-]+(?:=\S+)?))*)\s+commit\b", command)
 if not m:
     sys.exit(0)
 
 cwd = data.get("cwd") or os.getcwd()
-if m.group(1):
-    cwd = os.path.join(cwd, m.group(1).strip("'\""))
+for d in re.findall(r"-C\s+(\S+)", m.group(1)):
+    cwd = os.path.join(cwd, d.strip("'\""))
 bindir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 
 # 키트를 쓰는 저장소에서만 검사한다. 플러그인을 user 범위로 설치하면 모든 저장소의 커밋에

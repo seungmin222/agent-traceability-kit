@@ -255,6 +255,48 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("승인 근거", out)
 
+    def test_user_reversal_with_empty_approval_fails(self):
+        # 2차 Inspection H1: `승인: 없음`처럼 다시 찾아갈 수 없는 근거는 받지 않는다
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경, 승인: 없음)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("승인 근거", out)
+
+    def test_user_reversal_with_message_id_passes(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경, 승인: 스레드 메시지 cmsg_013tHRb8Zb6ZX1iH)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_editing_old_marker_fails(self):
+        # 2차 Inspection H2: 지난 번복 표시를 살짝 고쳐 옛 승인으로 새 수정을 덮는 경우
+        reversed_d1 = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] PG 정책 변경, 승인: https://example.com/msg/1)"
+        self.repo.commit({NOTES: notes(reversed_d1, D2)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01, D-rental-cancel-02")
+        self.repo.git("switch", "-q", "develop")
+        self.repo.git("merge", "-q", "--ff-only", "feat/rental-cancel")
+        self.repo.git("switch", "-q", "-c", "feat/next")
+        sneaky = reversed_d1.replace("수수료 10%", "수수료 50%").replace("PG 정책 변경,", "PG 정책 변경.,")
+        self.repo.commit({NOTES: notes(sneaky, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("지난 번복·정정 표시", out)
+        # 지난 표시는 두고 새 표시를 덧붙이면 통과
+        self.repo.git("reset", "-q", "--hard", "HEAD~1")
+        ok = reversed_d1.replace("수수료 10%", "수수료 50%") + " (번복 2026-12-05 [사용자] 다시 조정, 승인: https://example.com/msg/2)"
+        self.repo.commit({NOTES: notes(ok, D2)}, "docs: c (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_config_read_from_head(self):
+        # 설정은 작업 트리가 아니라 검사하는 커밋에서 읽는다
+        self.repo.commit({".traceability.json": '{"req_pattern": "ABC-\\\\d+"}', NOTES: notes(D1)},
+                         "docs: a ABC-1\n\nDecision: D-rental-cancel-01")
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
+        self.assertEqual(code, 0, out)
+
     def test_user_reversal_by_agent_fails(self):
         self._base_with_d1()
         changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [에이전트] 더 단순)"
@@ -491,5 +533,7 @@ class HookTest(unittest.TestCase):
             parent = os.path.dirname(repo.path)
             name = os.path.basename(repo.path)
             self.assertEqual(self.run_hook(parent, f'git -C {name} commit -m "x"').returncode, 2)
+            self.assertEqual(self.run_hook(repo.path, 'git -c user.name=a commit -m "x"').returncode, 2)
+            self.assertEqual(self.run_hook(repo.path, 'git log --grep commit').returncode, 0)
         finally:
             repo.close()
