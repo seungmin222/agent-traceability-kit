@@ -159,8 +159,11 @@ def decision_re(cfg: dict) -> re.Pattern:
 def marker_re(cfg: dict) -> re.Pattern:
     kinds = f"{re.escape(cfg['reversal_marker'])}|{re.escape(cfg['correction_marker'])}"
     deciders = "|".join(re.escape(d) for d in cfg["deciders"])
+    # 까닭 안의 괄호(예: "구분(5일째 상한)")에서 표시가 끝난 것으로 읽지 않도록 두 겹까지 짝 맞춘 괄호를 허용한다.
+    nested = r"\((?:[^()]|\([^()]*\))*\)"
     return re.compile(
-        r"\((?P<kind>" + kinds + r") (?P<date>\d{4}-\d{2}-\d{2}) \[(?P<decider>" + deciders + r")\][^)]*\)"
+        r"\((?P<kind>" + kinds + r") (?P<date>\d{4}-\d{2}-\d{2}) \[(?P<decider>" + deciders + r")\]"
+        r"(?:[^()]|" + nested + r")*\)"
     )
 
 

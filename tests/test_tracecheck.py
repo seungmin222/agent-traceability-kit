@@ -237,6 +237,24 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("번복 (2026-11-29, 사용자)", out)
 
+    def test_user_reversal_with_parentheses_in_reason_passes(self):
+        # 까닭 안의 괄호에서 표시가 끝난 것으로 읽어 승인 근거를 놓치던 결함(6차 재현)
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + (
+            " (번복 2026-11-29 [사용자] 장기 연체자 구분(5일째 상한) 도입, 승인: https://example.com/msg/1)"
+        )
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_user_reversal_with_parentheses_but_no_approval_fails(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] 구분(5일째 상한) 도입)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("승인 근거", out)
+
     def test_user_reversal_by_agent_fails(self):
         self._base_with_d1()
         changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [에이전트] 더 단순)"
