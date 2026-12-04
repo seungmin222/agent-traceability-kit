@@ -234,7 +234,7 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 ## 개발
 
 ```bash
-python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 45개
+python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 49개
 bash examples/demo.sh                      # 통합 데모
 scripts/sample_lines.sh <머지 커밋> 5       # 측정용: 커밋이 추가한 코드 줄을 고정 시드로 뽑기
 ```
