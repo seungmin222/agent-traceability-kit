@@ -167,7 +167,7 @@ class CheckTest(unittest.TestCase):
 
     def test_exempt_merge_subject(self):
         self.repo.commit({"a.java": "x"}, 'Revert "something"')
-        code, out = self.check()
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
         self.assertEqual(code, 0, out)
 
     def test_missing_trailer(self):
@@ -237,6 +237,24 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("번복 (2026-11-29, 사용자)", out)
 
+    def test_user_reversal_with_parentheses_in_reason_passes(self):
+        # 까닭 안의 괄호에서 표시가 끝난 것으로 읽어 승인 근거를 놓치던 결함(6차 재현)
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + (
+            " (번복 2026-11-29 [사용자] 장기 연체자 구분(5일째 상한) 도입, 승인: https://example.com/msg/1)"
+        )
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_user_reversal_with_parentheses_but_no_approval_fails(self):
+        self._base_with_d1()
+        changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [사용자] 구분(5일째 상한) 도입)"
+        self.repo.commit({NOTES: notes(changed, D2)}, "docs: b (REQ-018)\n\nDecision: D-rental-cancel-01")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("승인 근거", out)
+
     def test_user_reversal_by_agent_fails(self):
         self._base_with_d1()
         changed = D1.replace("수수료가 없다", "수수료 10%") + " (번복 2026-11-29 [에이전트] 더 단순)"
@@ -282,10 +300,38 @@ class CheckTest(unittest.TestCase):
         self.repo.git("switch", "-q", "feat/rental-cancel")
         self.repo.git("rebase", "-q", "develop")
         self.repo.commit({"a.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
+        self.assertEqual(code, 0, out)
+        code, out = self.repo.run("check", "--base", "develop", "--scope", "all", "--skip-notes-check")
+        self.assertEqual(code, 1)
+        self.assertIn("[decision-format]", out)
+
+    def test_code_change_without_notes_fails(self):
+        self.repo.commit({"src/A.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[notes-updated]", out)
+        self.assertIn("src/A.java", out)
+        # 예외 라벨(Action skip-label → --skip-notes-check)
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("건너뜀(예외 라벨)", out)
+
+    def test_code_change_with_notes_passes(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.commit({"src/A.java": "x"}, "feat: x (REQ-018)\n\nDecision: D-rental-cancel-01")
         code, out = self.check()
         self.assertEqual(code, 0, out)
-        code, out = self.repo.run("check", "--base", "develop", "--scope", "all")
-        self.assertEqual(code, 1)
+
+    def test_docs_only_change_passes_without_notes(self):
+        self.repo.commit({"docs/api.md": "x", ".github/workflows/ci.yml": "x", "README.md": "y"}, "docs: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_require_notes_can_be_disabled(self):
+        self.repo.commit({".traceability.json": '{"require_notes": false}', "src/A.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
 
     def test_check_commit_and_trace(self):
         self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
@@ -422,5 +468,28 @@ class HookTest(unittest.TestCase):
             self.assertEqual(self.run_hook(repo.path, "git status").returncode, 0)
             repo.git("commit", "-q", "--amend", "-m", "docs: 고침 (REQ-018)\n\nDecision: D-rental-cancel-01")
             self.assertEqual(self.run_hook(repo.path, "git commit --amend").returncode, 0)
+        finally:
+            repo.close()
+
+    def test_hook_skips_repos_without_kit(self):
+        # user 범위 설치면 키트를 안 쓰는 저장소에서도 훅이 돈다. 그런 저장소와 git 밖에서는 막지 않는다.
+        repo = Repo()
+        try:
+            repo.commit({"a.txt": "x"}, "chore: REQ 없음")
+            self.assertEqual(self.run_hook(repo.path, 'git commit -m "x"').returncode, 0)
+            repo.commit({".traceability.json": "{}"}, "chore: 설정 추가")
+            self.assertEqual(self.run_hook(repo.path, 'git commit -m "x"').returncode, 2)
+        finally:
+            repo.close()
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_hook(d, 'git commit -m "x"').returncode, 0)
+
+    def test_hook_follows_git_dash_c(self):
+        repo = Repo()
+        try:
+            repo.commit({NOTES: notes(D1)}, "docs: 트레일러 없음 (REQ-018)")
+            parent = os.path.dirname(repo.path)
+            name = os.path.basename(repo.path)
+            self.assertEqual(self.run_hook(parent, f'git -C {name} commit -m "x"').returncode, 2)
         finally:
             repo.close()

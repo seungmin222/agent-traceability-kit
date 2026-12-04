@@ -40,6 +40,10 @@ DEFAULTS = {
     "approval_pattern": r"(https?://\S+|cmsg_\w+|승인[:：]\s*\S+)",
     # 결정 항목 안에서 그 결정이 적용된 코드 위치를 적는 표지. 예: `위치: Inquiry#canTransitTo`
     "location_label": "위치",
+    # notes-updated 규칙: 코드를 바꾼 PR은 결정 기록 파일도 하나 이상 바꿔야 한다. false면 검사하지 않는다.
+    "require_notes": True,
+    # notes-updated 규칙에서 "코드"로 치지 않는 경로(문서·설정·CI). 이것만 바꾼 PR은 notes.md 없이 통과한다.
+    "non_code_globs": ["docs/**", "**/*.md", "**/*.txt", ".github/**", ".claude/**", "**/.gitignore", "**/.gitattributes"],
 }
 
 CONFIG_FILE = ".traceability.json"
@@ -159,8 +163,11 @@ def decision_re(cfg: dict) -> re.Pattern:
 def marker_re(cfg: dict) -> re.Pattern:
     kinds = f"{re.escape(cfg['reversal_marker'])}|{re.escape(cfg['correction_marker'])}"
     deciders = "|".join(re.escape(d) for d in cfg["deciders"])
+    # 까닭 안의 괄호(예: "구분(5일째 상한)")에서 표시가 끝난 것으로 읽지 않도록 두 겹까지 짝 맞춘 괄호를 허용한다.
+    nested = r"\((?:[^()]|\([^()]*\))*\)"
     return re.compile(
-        r"\((?P<kind>" + kinds + r") (?P<date>\d{4}-\d{2}-\d{2}) \[(?P<decider>" + deciders + r")\][^)]*\)"
+        r"\((?P<kind>" + kinds + r") (?P<date>\d{4}-\d{2}-\d{2}) \[(?P<decider>" + deciders + r")\]"
+        r"(?:[^()]|" + nested + r")*\)"
     )
 
 
@@ -416,6 +423,22 @@ def merge_base(base: str, head: str) -> str:
     return git("merge-base", base, head).strip()
 
 
+def notes_updated_problems(cfg: dict, base: str, head: str, skipped: bool) -> list[Problem]:
+    """코드 파일을 바꿨는데 결정 기록 파일은 하나도 안 바꾼 PR을 잡는다(과제 1 계획의 CI 검사).
+    오타 수정처럼 결정이 없는 PR은 예외 라벨(Action `skip-label`) → `--skip-notes-check`로 넘긴다."""
+    if skipped:
+        return []
+    non_code = [glob_to_regex(g) for g in cfg.get("non_code_globs", [])]
+    out = git("diff", "--name-only", f"{base}..{head}")
+    code = [p for p in out.splitlines() if p and not any(r.match(p) for r in non_code)]
+    if not code:
+        return []
+    shown = ", ".join(code[:3]) + (f" 외 {len(code) - 3}개" if len(code) > 3 else "")
+    return [Problem("notes-updated", f"{base[:7]}..{head}",
+                    f"코드 파일({shown})을 바꿨지만 결정 기록(`{cfg['notes_glob']}`)이 하나도 바뀌지 않았습니다. "
+                    "결정을 기록하거나, 결정이 없는 변경이면 예외 라벨을 붙이세요.")]
+
+
 def run_check(args) -> int:
     cfg = load_config()
     base = merge_base(args.base, args.head)
@@ -433,6 +456,8 @@ def run_check(args) -> int:
         problems += fmt
     else:
         problems += [p for p in fmt if p.where.split(":")[0] in touched or p.rule == "decision-id"]
+    if cfg.get("require_notes") and not touched:
+        problems += notes_updated_problems(cfg, base, args.head, getattr(args, "skip_notes_check", False))
     base_all, _ = decisions_at(cfg, base)
     changes = diff_decisions(base_all, head_all, cfg)
     problems += change_problems(changes, cfg)
@@ -751,11 +776,15 @@ def report(problems: list[Problem], changes: list[Change], commits: list[str], a
         "decision-id": "결정 ID 형식·중복",
         "commit-decision": "결정 항목을 바꾼 커밋에 Decision: 트레일러",
         "reversal": "번복·정정 표시와 번복 권한",
+        "notes-updated": "코드를 바꾼 PR은 결정 기록도 갱신",
     }
     lines = [f"# 추적성 검사: 커밋 {len(commits)}건, 결정 변경 {len(changes)}건", "", "| 규칙 | 결과 |", "| --- | --- |"]
     for rule, label in rules.items():
         n = sum(1 for p in problems if p.rule == rule)
-        lines.append(f"| {label} | {'통과' if n == 0 else f'실패 {n}건'} |")
+        result = "통과" if n == 0 else f"실패 {n}건"
+        if rule == "notes-updated" and getattr(args, "skip_notes_check", False):
+            result = "건너뜀(예외 라벨)"
+        lines.append(f"| {label} | {result} |")
     if problems:
         lines += ["", "## 실패 항목", ""] + [f"- {p}" for p in problems]
     lines += ["", decisions_markdown(changes, load_config())]
@@ -784,6 +813,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--scope", choices=["changed", "all"], default="changed",
                    help="형식 검사 대상: 이 범위에서 바뀐 notes.md만(기본) 또는 전체")
     c.add_argument("--warn-only", action="store_true", help="실패해도 종료 코드 0")
+    c.add_argument("--skip-notes-check", action="store_true",
+                   help="notes-updated 규칙을 건너뛴다(결정이 없는 PR의 예외 라벨용)")
     c.set_defaults(func=run_check)
 
     cc = sub.add_parser("check-commit", help="커밋 하나 검사")

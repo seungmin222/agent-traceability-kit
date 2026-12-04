@@ -47,7 +47,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | --- | --- | --- |
 | 운영 지침 | [`templates/CLAUDE.snippet.md`](templates/CLAUDE.snippet.md) → 대상 저장소 `CLAUDE.md` | 세션마다 자동 로드. 형식 요약과 "결정을 다룰 땐 스킬을 먼저 읽어라" |
 | Skill | [`skills/decision-records/SKILL.md`](plugins/traceability/skills/decision-records/SKILL.md) | 결정을 기록·수정할 때, 커밋할 때, 기존 결정과 어긋나는 지시를 받았을 때 |
-| Hook | [`hooks/hooks.json`](plugins/traceability/hooks/hooks.json) + [`post_commit.py`](plugins/traceability/hooks/post_commit.py) | 에이전트가 `git commit`을 실행한 직후(PostToolUse). 실패하면 종료 코드 2로 에이전트에게 돌려줘 그 세션 안에서 고치게 함 |
+| Hook | [`hooks/hooks.json`](plugins/traceability/hooks/hooks.json) + [`post_commit.py`](plugins/traceability/hooks/post_commit.py) | 에이전트가 `git commit`을 실행한 직후(PostToolUse). 실패하면 종료 코드 2로 에이전트에게 돌려줘 그 세션 안에서 고치게 함(`.traceability.json`이나 결정 기록 파일이 있는 저장소에서만) |
 | 슬래시 커맨드 | [`commands/`](plugins/traceability/commands/) | 사람이나 다른 커맨드(`/check-spec`, `/finish-work`)가 부를 때 |
 | CI | [`templates/traceability.yml`](templates/traceability.yml) | PR을 열거나 push할 때 |
 
@@ -66,6 +66,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | `decision-id` | ID가 폴더 이름과 맞지 않거나 중복된다 |
 | `commit-decision` | 결정 항목을 추가·수정한 커밋에 그 ID의 `Decision:` 줄이 없다 / `Decision:`의 ID가 PR head의 `notes.md`에 없다 |
 | `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했거나 승인 근거 없이 번복했다, 주체를 바꿨다 |
+| `notes-updated` | PR이 코드 파일(`non_code_globs` 밖)을 바꿨는데 결정 기록 파일은 하나도 바꾸지 않았다. 결정이 없는 변경(오타 수정 등)은 PR에 예외 라벨(Action `skip-label`, 기본 `no-decision`)을 붙이면 건너뛴다 |
 
 ### 결정 기록 형식
 
@@ -131,7 +132,7 @@ bash examples/demo.sh
 
 ### 1. CI (저장소 쪽, 필수)
 
-[`templates/traceability.yml`](templates/traceability.yml)을 대상 저장소 `.github/workflows/traceability.yml`로 복사합니다. `branches:`를 대상 저장소의 통합 브랜치로 맞춥니다. `fetch-depth: 0`은 꼭 필요합니다. 예전 `notes.md`가 많은 저장소는 기본값 `scope: changed`로 두면 PR에서 건드린 파일만 검사하고, 도입 초기에는 `warn-only: "true"`로 보고만 하게 할 수 있습니다.
+[`templates/traceability.yml`](templates/traceability.yml)을 대상 저장소 `.github/workflows/traceability.yml`로 복사합니다. `branches:`를 대상 저장소의 통합 브랜치로 맞춥니다. `fetch-depth: 0`은 꼭 필요합니다. 예전 `notes.md`가 많은 저장소는 기본값 `scope: changed`로 두면 PR에서 건드린 파일만 검사하고, 도입 초기에는 `warn-only: "true"`로 보고만 하게 할 수 있습니다. 결정이 없는 코드 변경 PR은 `no-decision` 라벨(입력 `skip-label`)로 `notes-updated` 규칙을 건너뜁니다. 라벨을 붙이고 떼면 다시 검사하도록 템플릿은 `labeled`·`unlabeled` 이벤트도 받습니다.
 
 ### 2. 설정 (선택)
 
@@ -144,6 +145,8 @@ bash examples/demo.sh
 | `commit_exempt_pattern` | `^(Merge \|Revert ")` | REQ 검사에서 뺄 커밋 제목 |
 | `deciders` | `["사용자", "에이전트"]` | 결정 주체. 첫 값이 사람이며 에이전트가 번복할 수 없다 |
 | `non_decision_headings` | `요약`, `남은 일`, `메모`, `참고` | 이 제목 아래 목록은 결정 항목으로 검사하지 않음 |
+| `require_notes` | `true` | `notes-updated` 규칙을 켤지 |
+| `non_code_globs` | `docs/**`, `**/*.md`, `**/*.txt`, `.github/**`, `.claude/**`, `.gitignore`·`.gitattributes` | `notes-updated`에서 코드로 치지 않는 경로. 이것만 바꾼 PR은 결정 기록 없이 통과 |
 
 ### 3. 플러그인 (에이전트 쪽)
 
@@ -221,17 +224,16 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 
 ## 알려진 한계
 
-- **번복 표시 안의 괄호**: `(번복 … 상한(5일째), 승인: …)`처럼 까닭 안에 `)`가 있으면 표시가 거기서 끝난 것으로 읽어 `승인:`을 놓친다(번복 승인 근거 오탐). 까닭에 괄호를 쓰지 않으면 피할 수 있다.
+- 번복·정정 표시의 까닭 안 괄호는 두 겹까지만 짝을 맞춰 읽는다. 더 깊이 겹치면 표시가 중간에서 끝난 것으로 읽혀 `승인:`을 놓칠 수 있다(v0.4.1까지는 한 겹도 못 읽었다).
 - 결정 주체(`[사용자]`)와 번복 승인 근거는 기록하는 에이전트가 직접 쓴다. CI는 형식만 보고, 근거가 실제 승인을 가리키는지는 `/traceability:check-reversal`(에이전트 판단)이 확인한다.
 - `trace`의 위치 대응은 휴리스틱이다. 감싸는 메서드를 들여쓰기와 선언 모양(Java·JS·Python)으로 찾으므로 다음을 틀린다: `@Query` 텍스트 블록 안 줄을 앞 메서드로 봄, 중첩 클래스·레코드(`PolicyProperties.Trust`)의 `위치:` 미인식, 여러 줄 시그니처의 파라미터 줄, 줄바꿈만 바뀐 줄을 그 커밋 결정의 후보로 냄, SQL 같은 메서드 없는 파일은 파일 단위로만 맞춤.
 - `trace`의 줄 근거는 식별자 겹침이라, 결정 본문이 코드 이름을 쓰지 않으면 "줄 근거 없음"으로 나오고, 단어 하나만 겹치는 결정이 앞에 올 수 있다. 결과는 후보 순서일 뿐이며 결정 원문으로 확인해야 한다.
-- 훅은 저장소를 가리지 않는다. 플러그인을 user 범위로 설치하면 키트를 쓰지 않는 저장소에서도 커밋마다 검사해 REQ ID 없는 커밋을 막고, git 저장소가 아닌 곳에서는 오류 메시지를 낸다. 다른 저장소에서도 Claude Code를 쓴다면 `--scope project`로 대상 저장소에만 설치하거나 settings.json의 `enabledPlugins`로 저장소별로 켠다.
 - 클라우드·헤드리스 세션은 setup script로 설치하지 않으면 플러그인이 로드되지 않는다([설치 3](#3-플러그인-에이전트-쪽)).
 
 ## 개발
 
 ```bash
-python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 37개
+python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 45개
 bash examples/demo.sh                      # 통합 데모
 scripts/sample_lines.sh <머지 커밋> 5       # 측정용: 커밋이 추가한 코드 줄을 고정 시드로 뽑기
 ```
