@@ -442,3 +442,26 @@ class HookTest(unittest.TestCase):
             self.assertEqual(self.run_hook(repo.path, "git commit --amend").returncode, 0)
         finally:
             repo.close()
+
+    def test_hook_skips_repos_without_kit(self):
+        # user 범위 설치면 키트를 안 쓰는 저장소에서도 훅이 돈다. 그런 저장소와 git 밖에서는 막지 않는다.
+        repo = Repo()
+        try:
+            repo.commit({"a.txt": "x"}, "chore: REQ 없음")
+            self.assertEqual(self.run_hook(repo.path, 'git commit -m "x"').returncode, 0)
+            repo.commit({".traceability.json": "{}"}, "chore: 설정 추가")
+            self.assertEqual(self.run_hook(repo.path, 'git commit -m "x"').returncode, 2)
+        finally:
+            repo.close()
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_hook(d, 'git commit -m "x"').returncode, 0)
+
+    def test_hook_follows_git_dash_c(self):
+        repo = Repo()
+        try:
+            repo.commit({NOTES: notes(D1)}, "docs: 트레일러 없음 (REQ-018)")
+            parent = os.path.dirname(repo.path)
+            name = os.path.basename(repo.path)
+            self.assertEqual(self.run_hook(parent, f'git -C {name} commit -m "x"').returncode, 2)
+        finally:
+            repo.close()

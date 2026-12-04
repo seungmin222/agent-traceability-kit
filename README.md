@@ -17,7 +17,7 @@
 | 구성 요소 | 위치 | 하는 일 |
 | --- | --- | --- |
 | 검사 CLI | `plugins/traceability/bin/tracecheck.py` | 표준 라이브러리만 쓰는 Python 스크립트. 아래 모든 기능의 바탕 |
-| Claude Code 플러그인 | `plugins/traceability/` | 결정 기록 규칙 스킬, 슬래시 커맨드 3개, 커밋 직후 검사 훅 |
+| Claude Code 플러그인 | `plugins/traceability/` | 결정 기록 규칙 스킬, 슬래시 커맨드 3개, 커밋 직후 검사 훅(`.traceability.json`이나 결정 기록 파일이 있는 저장소에서만) |
 | GitHub Action | `action.yml` | PR마다 추적성 규칙 검사, 결과를 Job Summary 표로 출력 |
 | 템플릿 | `templates/` | 설정 파일, 워크플로, CLAUDE.md에 붙일 문단 |
 | 판정 기준 | `docs/criteria.md` | 각 규칙이 무엇을 통과·실패로 가르는지 |

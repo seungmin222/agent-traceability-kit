@@ -12,13 +12,32 @@ import sys
 
 data = json.load(sys.stdin)
 command = (data.get("tool_input") or {}).get("command", "")
-if not re.search(r"\bgit\s+(-C\s+\S+\s+)?commit\b", command):
+m = re.search(r"\bgit\s+(?:-C\s+(\S+)\s+)?commit\b", command)
+if not m:
     sys.exit(0)
 
 cwd = data.get("cwd") or os.getcwd()
-script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "tracecheck.py")
+if m.group(1):
+    cwd = os.path.join(cwd, m.group(1).strip("'\""))
+bindir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+
+# 키트를 쓰는 저장소에서만 검사한다. 플러그인을 user 범위로 설치하면 모든 저장소의 커밋에
+# 훅이 돌기 때문에, git 저장소가 아니거나 `.traceability.json`도 결정 기록 파일도 없으면 넘어간다.
+top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True)
+if top.returncode != 0:
+    sys.exit(0)
+root = top.stdout.strip()
+sys.path.insert(0, bindir)
+import tracecheck  # noqa: E402
+
+if not os.path.exists(os.path.join(root, tracecheck.CONFIG_FILE)):
+    files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout.splitlines()
+    pat = tracecheck.glob_to_regex(tracecheck.DEFAULTS["notes_glob"])
+    if not any(pat.match(f) for f in files):
+        sys.exit(0)
+
 proc = subprocess.run(
-    [sys.executable, script, "check-commit", "HEAD"], cwd=cwd, capture_output=True, text=True
+    [sys.executable, os.path.join(bindir, "tracecheck.py"), "check-commit", "HEAD"], cwd=root, capture_output=True, text=True
 )
 if proc.returncode == 0:
     sys.exit(0)
