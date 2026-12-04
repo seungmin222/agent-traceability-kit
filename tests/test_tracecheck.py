@@ -167,7 +167,7 @@ class CheckTest(unittest.TestCase):
 
     def test_exempt_merge_subject(self):
         self.repo.commit({"a.java": "x"}, 'Revert "something"')
-        code, out = self.check()
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
         self.assertEqual(code, 0, out)
 
     def test_missing_trailer(self):
@@ -300,10 +300,38 @@ class CheckTest(unittest.TestCase):
         self.repo.git("switch", "-q", "feat/rental-cancel")
         self.repo.git("rebase", "-q", "develop")
         self.repo.commit({"a.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
+        self.assertEqual(code, 0, out)
+        code, out = self.repo.run("check", "--base", "develop", "--scope", "all", "--skip-notes-check")
+        self.assertEqual(code, 1)
+        self.assertIn("[decision-format]", out)
+
+    def test_code_change_without_notes_fails(self):
+        self.repo.commit({"src/A.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("[notes-updated]", out)
+        self.assertIn("src/A.java", out)
+        # 예외 라벨(Action skip-label → --skip-notes-check)
+        code, out = self.repo.run("check", "--base", "develop", "--skip-notes-check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("건너뜀(예외 라벨)", out)
+
+    def test_code_change_with_notes_passes(self):
+        self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")
+        self.repo.commit({"src/A.java": "x"}, "feat: x (REQ-018)\n\nDecision: D-rental-cancel-01")
         code, out = self.check()
         self.assertEqual(code, 0, out)
-        code, out = self.repo.run("check", "--base", "develop", "--scope", "all")
-        self.assertEqual(code, 1)
+
+    def test_docs_only_change_passes_without_notes(self):
+        self.repo.commit({"docs/api.md": "x", ".github/workflows/ci.yml": "x", "README.md": "y"}, "docs: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_require_notes_can_be_disabled(self):
+        self.repo.commit({".traceability.json": '{"require_notes": false}', "src/A.java": "x"}, "feat: x (REQ-018)")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
 
     def test_check_commit_and_trace(self):
         self.repo.commit({NOTES: notes(D1)}, "docs: a (REQ-018)\n\nDecision: D-rental-cancel-01")

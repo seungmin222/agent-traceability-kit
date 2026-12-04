@@ -4,6 +4,7 @@ name: Traceability
 on:
   pull_request:
     branches: [develop, main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]   # 예외 라벨을 붙이거나 떼면 다시 검사
 
 jobs:
   traceability:
@@ -17,3 +18,4 @@ jobs:
         with:
           scope: changed              # 예전 notes.md는 건드릴 때만 검사
           warn-only: "false"
+          skip-label: no-decision     # 결정이 없는 코드 변경(오타 수정 등) PR은 이 라벨로 notes-updated 규칙 예외

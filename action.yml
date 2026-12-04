@@ -12,6 +12,10 @@ inputs:
     description: "notes.md 형식 검사 범위: changed(이 PR에서 바뀐 파일만) 또는 all"
     required: false
     default: "changed"
+  skip-label:
+    description: "PR에 이 라벨이 있으면 notes-updated 규칙(코드를 바꾼 PR은 결정 기록도 갱신)을 건너뛴다. 비우면 예외 없음"
+    required: false
+    default: "no-decision"
   warn-only:
     description: "true면 실패를 보고만 하고 작업은 통과시킨다 (도입 초기용)"
     required: false
@@ -24,6 +28,8 @@ runs:
         INPUT_BASE: ${{ inputs.base }}
         INPUT_SCOPE: ${{ inputs.scope }}
         INPUT_WARN: ${{ inputs.warn-only }}
+        INPUT_SKIP_LABEL: ${{ inputs.skip-label }}
+        PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         BASE_REF: ${{ github.base_ref }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
@@ -31,4 +37,8 @@ runs:
         git fetch --no-tags origin "${base#origin/}" >/dev/null 2>&1 || true
         args=(check --base "$base" --head HEAD --scope "$INPUT_SCOPE")
         [ "$INPUT_WARN" = "true" ] && args+=(--warn-only)
+        if [ -n "$INPUT_SKIP_LABEL" ] && python3 -c 'import json,os,sys; sys.exit(0 if os.environ["INPUT_SKIP_LABEL"] in (json.loads(os.environ.get("PR_LABELS") or "null") or []) else 1)'; then
+          echo "라벨 '$INPUT_SKIP_LABEL' 있음: notes-updated 규칙을 건너뜀"
+          args+=(--skip-notes-check)
+        fi
         python3 "$ACTION_PATH/plugins/traceability/bin/tracecheck.py" "${args[@]}"

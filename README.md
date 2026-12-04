@@ -66,6 +66,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | `decision-id` | ID가 폴더 이름과 맞지 않거나 중복된다 |
 | `commit-decision` | 결정 항목을 추가·수정한 커밋에 그 ID의 `Decision:` 줄이 없다 / `Decision:`의 ID가 PR head의 `notes.md`에 없다 |
 | `reversal` | 결정 문장이 표시 없이 바뀌었거나 삭제됐다, `[사용자]` 결정을 `[에이전트]`가 번복했거나 승인 근거 없이 번복했다, 주체를 바꿨다 |
+| `notes-updated` | PR이 코드 파일(`non_code_globs` 밖)을 바꿨는데 결정 기록 파일은 하나도 바꾸지 않았다. 결정이 없는 변경(오타 수정 등)은 PR에 예외 라벨(Action `skip-label`, 기본 `no-decision`)을 붙이면 건너뛴다 |
 
 ### 결정 기록 형식
 
@@ -131,7 +132,7 @@ bash examples/demo.sh
 
 ### 1. CI (저장소 쪽, 필수)
 
-[`templates/traceability.yml`](templates/traceability.yml)을 대상 저장소 `.github/workflows/traceability.yml`로 복사합니다. `branches:`를 대상 저장소의 통합 브랜치로 맞춥니다. `fetch-depth: 0`은 꼭 필요합니다. 예전 `notes.md`가 많은 저장소는 기본값 `scope: changed`로 두면 PR에서 건드린 파일만 검사하고, 도입 초기에는 `warn-only: "true"`로 보고만 하게 할 수 있습니다.
+[`templates/traceability.yml`](templates/traceability.yml)을 대상 저장소 `.github/workflows/traceability.yml`로 복사합니다. `branches:`를 대상 저장소의 통합 브랜치로 맞춥니다. `fetch-depth: 0`은 꼭 필요합니다. 예전 `notes.md`가 많은 저장소는 기본값 `scope: changed`로 두면 PR에서 건드린 파일만 검사하고, 도입 초기에는 `warn-only: "true"`로 보고만 하게 할 수 있습니다. 결정이 없는 코드 변경 PR은 `no-decision` 라벨(입력 `skip-label`)로 `notes-updated` 규칙을 건너뜁니다. 라벨을 붙이고 떼면 다시 검사하도록 템플릿은 `labeled`·`unlabeled` 이벤트도 받습니다.
 
 ### 2. 설정 (선택)
 
@@ -144,6 +145,8 @@ bash examples/demo.sh
 | `commit_exempt_pattern` | `^(Merge \|Revert ")` | REQ 검사에서 뺄 커밋 제목 |
 | `deciders` | `["사용자", "에이전트"]` | 결정 주체. 첫 값이 사람이며 에이전트가 번복할 수 없다 |
 | `non_decision_headings` | `요약`, `남은 일`, `메모`, `참고` | 이 제목 아래 목록은 결정 항목으로 검사하지 않음 |
+| `require_notes` | `true` | `notes-updated` 규칙을 켤지 |
+| `non_code_globs` | `docs/**`, `**/*.md`, `**/*.txt`, `.github/**`, `.claude/**`, `.gitignore`·`.gitattributes` | `notes-updated`에서 코드로 치지 않는 경로. 이것만 바꾼 PR은 결정 기록 없이 통과 |
 
 ### 3. 플러그인 (에이전트 쪽)
 
@@ -230,7 +233,7 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 ## 개발
 
 ```bash
-python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 41개
+python3 -m unittest discover -s tests -v   # 임시 git 저장소에 실제 커밋을 만들어 검사하는 테스트 45개
 bash examples/demo.sh                      # 통합 데모
 scripts/sample_lines.sh <머지 커밋> 5       # 측정용: 커밋이 추가한 코드 줄을 고정 시드로 뽑기
 ```
