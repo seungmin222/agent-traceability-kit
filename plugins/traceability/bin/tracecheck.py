@@ -36,8 +36,9 @@ DEFAULTS = {
     # 결정 문장을 바꿀 때 붙이는 표시. 번복=뜻이 바뀜, 정정=표현만 바뀜.
     "reversal_marker": "번복",
     "correction_marker": "정정",
-    # [사용자] 결정을 번복할 때 표시 안에 있어야 하는 승인 근거(링크·메시지 id 등).
-    "approval_pattern": r"(https?://\S+|cmsg_\w+|승인[:：]\s*\S+)",
+    # [사용자] 결정을 번복할 때 표시 안에 있어야 하는 승인 근거. 링크나 메시지 id처럼 다시 찾아갈 수 있는 것만 받는다
+    # (`승인: 없음`·`승인: 구두`는 근거가 아니다). 다른 플랫폼의 id 형식은 저장소 설정에서 더한다.
+    "approval_pattern": r"(https?://[^\s)]+|cmsg_\w{8,})",
     # 결정 항목 안에서 그 결정이 적용된 코드 위치를 적는 표지. 예: `위치: Inquiry#canTransitTo`
     "location_label": "위치",
     # notes-updated 규칙: 코드를 바꾼 PR은 결정 기록 파일도 하나 이상 바꿔야 한다. false면 검사하지 않는다.
@@ -89,9 +90,12 @@ def read_rev(rev: str, path: str) -> str | None:
 # ---------------------------------------------------------------- config
 
 
-def load_config() -> dict:
+def load_config(rev: str = "WORKTREE") -> dict:
+    """설정은 검사하는 커밋(`check`는 --head)의 `.traceability.json`에서 읽는다. 없으면 작업 트리, 그다음 기본값."""
     cfg = dict(DEFAULTS)
-    raw = read_rev("WORKTREE", CONFIG_FILE)
+    raw = read_rev(rev, CONFIG_FILE) if rev != "WORKTREE" else None
+    if raw is None:
+        raw = read_rev("WORKTREE", CONFIG_FILE)
     if raw:
         cfg.update(json.loads(raw))
     return cfg
@@ -293,7 +297,7 @@ def decisions_at(cfg: dict, rev: str, paths: list[str] | None = None) -> tuple[d
 
 @dataclass
 class Change:
-    kind: str  # added | reversed | corrected | edited | removed
+    kind: str  # added | reversed | corrected | edited | removed | marker-edited
     new: Decision | None
     old: Decision | None
 
@@ -311,7 +315,11 @@ def diff_decisions(old: dict[str, Decision], new: dict[str, Decision], cfg: dict
             continue
         if normalize(strip_locations(o.text, cfg)) == normalize(strip_locations(d.text, cfg)):
             continue
-        new_markers = d.markers[len(o.markers):] if d.markers[: len(o.markers)] == o.markers else d.markers
+        if d.markers[: len(o.markers)] != o.markers:
+            # 지난 번복·정정 표시를 고치거나 지웠다. 지난 표시의 승인으로 새 수정을 덮을 수 없게 따로 잡는다.
+            changes.append(Change("marker-edited", d, o))
+            continue
+        new_markers = d.markers[len(o.markers):]
         kinds = {m[0] for m in new_markers}
         if cfg["reversal_marker"] in kinds:
             changes.append(Change("reversed", d, o))
@@ -333,6 +341,11 @@ def change_problems(changes: list[Change], cfg: dict, where_prefix: str = "") ->
             problems.append(
                 Problem("reversal", f"{where_prefix}{c.old.path}:{c.old.line}",
                         f"`{c.id}`가 삭제됐습니다. 결정은 지우지 말고 `({cfg['reversal_marker']} YYYY-MM-DD [주체] 이유)`를 붙여 고칩니다.")
+            )
+        elif c.kind == "marker-edited":
+            problems.append(
+                Problem("reversal", f"{where_prefix}{c.new.path}:{c.new.line}",
+                        f"`{c.id}`의 지난 번복·정정 표시가 바뀌었거나 지워졌습니다. 지난 표시는 그대로 두고, 새로 바꾼 것은 새 표시를 덧붙입니다.")
             )
         elif c.kind == "edited":
             problems.append(
@@ -440,7 +453,7 @@ def notes_updated_problems(cfg: dict, base: str, head: str, skipped: bool) -> li
 
 
 def run_check(args) -> int:
-    cfg = load_config()
+    cfg = load_config(args.head)
     base = merge_base(args.base, args.head)
     problems: list[Problem] = []
     commits = commit_list(base, args.head)
@@ -495,7 +508,7 @@ def run_lint(args) -> int:
     return 1 if problems else 0
 
 
-KIND_LABEL = {"added": "추가", "reversed": "번복", "corrected": "정정", "edited": "표시 없는 수정", "removed": "삭제"}
+KIND_LABEL = {"added": "추가", "reversed": "번복", "corrected": "정정", "edited": "표시 없는 수정", "removed": "삭제", "marker-edited": "지난 표시 수정"}
 
 
 def run_decisions(args) -> int:

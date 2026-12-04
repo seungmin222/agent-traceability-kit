@@ -14,7 +14,7 @@ jobs:
         with:
           fetch-depth: 0              # 커밋 범위와 base 비교에 전체 기록이 필요하다
           ref: ${{ github.event.pull_request.head.sha }}  # 머지 커밋이 아닌 PR head
-      - uses: seungmin222/agent-traceability-kit@main   # 버전을 고정하려면 릴리스 태그나 커밋 SHA
+      - uses: seungmin222/agent-traceability-kit@v0.4.3   # 판을 고정해야 다시 돌려도 같은 규칙으로 판정한다. 올릴 때는 릴리스 태그를 바꾼다
         with:
           scope: changed              # 예전 notes.md는 건드릴 때만 검사
           warn-only: "false"
