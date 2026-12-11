@@ -50,6 +50,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | Hook | [`hooks/hooks.json`](plugins/traceability/hooks/hooks.json) + [`post_commit.py`](plugins/traceability/hooks/post_commit.py) | 에이전트가 `git commit`을 실행한 직후(PostToolUse). 실패하면 종료 코드 2로 에이전트에게 돌려줘 그 세션 안에서 고치게 함(`.traceability.json`이나 결정 기록 파일이 있는 저장소에서만) |
 | 슬래시 커맨드 | [`commands/`](plugins/traceability/commands/) | 사람이나 다른 커맨드(`/check-spec`, `/finish-work`)가 부를 때 |
 | CI | [`templates/traceability.yml`](templates/traceability.yml) | PR을 열거나 push할 때 |
+| MCP | 쓰지 않음 | 결정 찾기는 `위치:` grep과 `trace`(CLI)로 충분했다. 결정 의미 검색 MCP 서버는 [로드맵](#로드맵)에 보류 |
 
 | 커맨드 | 용도 |
 | --- | --- |
@@ -198,13 +199,13 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 | 무엇 | 어디 |
 | --- | --- |
 | 설치 PR | [#79](https://github.com/seungmin222/p2p-rental-platform/pull/79) 워크플로·설정·플러그인 활성화, [#82](https://github.com/seungmin222/p2p-rental-platform/pull/82) `위치:`·승인 근거 규칙 |
-| 실제로 쓰는 설정 | [`CLAUDE.md` "결정 추적성"](https://github.com/seungmin222/p2p-rental-platform/blob/develop/CLAUDE.md), [`.github/workflows/traceability.yml`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.github/workflows/traceability.yml), [`.traceability.json`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.traceability.json), [`.claude/settings.json`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.claude/settings.json) |
+| 실제로 쓰는 설정 | [`CLAUDE.md` "결정 추적성"](https://github.com/seungmin222/p2p-rental-platform/blob/develop/CLAUDE.md), [`.github/workflows/traceability.yml`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.github/workflows/traceability.yml), [`.traceability.json`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.traceability.json), [`.claude/settings.json`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/.claude/settings.json). 이 저장소는 키트와 함께 개발하느라 워크플로가 `@main`을 쓴다. 새로 적용할 때는 템플릿처럼 릴리스 태그로 고정한다 |
 | 적용 브랜치 | [#80](https://github.com/seungmin222/p2p-rental-platform/pull/80) 관리자 문의 처리(결정 11건), [#84](https://github.com/seungmin222/p2p-rental-platform/pull/84) 신뢰 점수(결정 10건) |
 | 결정 기록 예 | [`docs/prompts/feat/trust-score/notes.md`](https://github.com/seungmin222/p2p-rental-platform/blob/develop/docs/prompts/feat/trust-score/notes.md) |
 
 아래는 #84에 CI와 같은 검사를 로컬에서 다시 돌린 결과입니다(결정 문장은 줄임). 커밋 6건 모두 REQ ID가 있고, 결정 10건(사용자 2, 에이전트 8)이 모두 형식을 지켰으며, 코드 커밋의 트레일러가 커밋별로 나뉘어 있습니다.
 
-![p2p-rental-platform PR #84에 tracecheck check를 돌린 결과: 규칙 5개 모두 통과, 결정 10건 추가](docs/images/p2p-pr84-check.png)
+![p2p-rental-platform PR #84에 tracecheck check를 돌린 결과: 규칙 6개 모두 통과, 결정 10건 추가](docs/images/p2p-pr84-check.png)
 
 ## 운영 방식 (키트 밖)
 
@@ -218,7 +219,7 @@ PR을 열면 체크 목록에 `Traceability`가 생기고, 실행 화면의 Summ
 | PR·머지 | 에이전트 → 사람 | `/finish-work`가 PR을 만들고 PR 활동을 구독한다. 사람은 GitHub에서 머지하고, 에이전트가 머지를 스스로 알아챈다 |
 | 측정·리뷰 | 별도 세션 | 구현 세션과 분리한다. 결정 찾기 측정은 서로 모르는 세션 둘, 정오 판정은 어느 쪽이 키트인지 모르는 세션 하나 |
 
-처음 설계는 계획 스레드가 원격 실행으로 로컬 세션에 프롬프트를 넘겨, 사람이 복사·붙여넣기로 전달하던 일(브랜치당 8회)을 없애는 것이었습니다. 위 방식으로 같은 목표를 쟀습니다. 사람 메시지가 시작 1건과 결정 카드 승인뿐이어야 한다는 기준([`docs/criteria.md`](docs/criteria.md) 기준 1)은 1차 적용에서 "머지했어" 전달 1건으로 실패했고, `/finish-work`가 머지를 알아채게 고친 뒤([p2p #85](https://github.com/seungmin222/p2p-rental-platform/pull/85)) 2차 적용에서 통과했습니다(시작 1, 결정 카드 3, 그 밖의 사람 메시지 0).
+처음 설계는 계획 스레드가 원격 실행으로 로컬 세션에 프롬프트를 넘겨, 사람이 복사·붙여넣기로 전달하던 일(브랜치당 8회)을 없애는 것이었습니다. 위 방식으로 같은 목표를 쟀습니다. 사람 메시지가 시작 1건과 결정 카드 승인뿐이어야 한다는 기준([`docs/criteria.md`](docs/criteria.md) 기준 1)은 1차 적용에서 "머지했어" 전달 1건으로 실패했고, 2차 적용에서 통과했습니다(시작 1, 결정 카드 3, 그 밖의 사람 메시지 0. 사람은 GitHub에서 머지만 하고 알리지 않음). 1차에 남았던 머지 알림은 그 뒤 [p2p #85](https://github.com/seungmin222/p2p-rental-platform/pull/85)로 `/finish-work`가 PR 활동을 구독해 머지를 알아채게 고쳤습니다(그 뒤 기준 1은 다시 재지 않았습니다).
 
 ## 측정으로 확인한 것
 
