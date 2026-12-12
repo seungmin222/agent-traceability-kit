@@ -92,7 +92,7 @@ git은 **무엇이** 바뀌었는지(What)는 빠짐없이 남기지만, **왜**
 | Hook | [`hooks/hooks.json`](plugins/traceability/hooks/hooks.json) + [`post_commit.py`](plugins/traceability/hooks/post_commit.py) | 에이전트가 `git commit`을 실행한 직후(PostToolUse). 실패하면 종료 코드 2로 에이전트에게 돌려줘 그 세션 안에서 고치게 함(`.traceability.json`이나 결정 기록 파일이 있는 저장소에서만) |
 | 슬래시 커맨드 | [`commands/`](plugins/traceability/commands/) | 사람이나 다른 커맨드(`/check-spec`, `/finish-work`)가 부를 때 |
 | CI | [`templates/traceability.yml`](templates/traceability.yml) | PR을 열거나 push할 때 |
-| MCP | 쓰지 않음 | 결정 찾기는 `위치:` grep과 `trace`(CLI)로 충분했다. 결정 의미 검색 MCP 서버는 [로드맵](#로드맵)에 보류 |
+| MCP | 쓰지 않음 | 결정 찾기는 `위치:` grep과 `trace`(CLI)로 충분해, 결정 의미 검색 MCP 서버는 만들지 않기로 했다([로드맵](#로드맵)) |
 
 | 커맨드 | 용도 |
 | --- | --- |
@@ -344,7 +344,7 @@ examples/demo.sh                  1분 데모
 - [x] 적용 사례: [p2p-rental-platform](https://github.com/seungmin222/p2p-rental-platform)에 설치하고 기능 브랜치 2개(#80, #84)를 이 환경으로 진행
 - [x] 측정: 키트 없음 대비 결정 찾기 A/B, 플러그인 켬/끔 × 찾기 방식 2×2
 - [ ] `trace` 위치 대응 개선(중첩 클래스, 쿼리 블록), 결정이 많이 쌓인 저장소에서 다시 측정
-- [ ] 결정 검색(보류): `notes.md` 결정을 임베딩으로 색인해 의미 검색하고 MCP 서버로 에이전트에 연결. 이번 규모에서는 `위치:` grep으로 충분해 필요성을 먼저 다시 확인한다
+- 기각: 결정 의미 검색(`notes.md`를 임베딩으로 색인하고 MCP 서버로 연결). 형식대로 쓴 기록은 `위치:` grep으로 충분했다(7차 20곳 중 17곳). 형식 없이 쓴 예전 기록처럼 grep이 통하지 않는 곳에서 필요해지면 다시 검토한다
 
 ## 라이선스
 
